@@ -30,6 +30,25 @@ jobs:
         Invoke-WebRequest -Outfile 'deps.zip' 'https://github.com/DrinkyBird/zan-ci-deps/releases/download/ci-dependencies/zan-windows-deps.zip'
         Expand-Archive 'deps.zip' -DestinationPath '${{ steps.strings.outputs.deps-dir }}'
 
+    # Required for network packets. The static triplets use the static CRT (/MT), just like Zandronum.
+    - name: Install zstd
+      shell: pwsh
+      run: |
+        $triplet = 'x86-windows-static';
+        If ( '${{ matrix.platform }}' -eq 'x64' ) {
+            $triplet = 'x64-windows-static';
+        }
+
+        & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install "zstd:$triplet" ;
+        If ( $LASTEXITCODE -ne 0 ) { exit $LASTEXITCODE }
+
+        $root = "$env:VCPKG_INSTALLATION_ROOT\installed\$triplet" ;
+        $lib = Get-ChildItem "$root\lib\zstd*.lib" | Select-Object -First 1 ;
+        If ( -not $lib ) { Write-Error "zstd library not found in $root\lib" ; exit 1 }
+
+        echo "ZSTD_INCLUDE=$root\include" >> $env:GITHUB_ENV ;
+        echo "ZSTD_LIB=$($lib.FullName)" >> $env:GITHUB_ENV ;
+
     - name: Configure CMake
       shell: pwsh
       run: |
@@ -54,6 +73,8 @@ jobs:
             -DRELEASE_WITH_DEBUG_FILE=ON `
             -DOPUS_INCLUDE_DIR="${{ steps.strings.outputs.deps-dir }}\opus\include" `
             -DOPUS_LIBRARIES="${{ steps.strings.outputs.deps-dir }}\opus\lib${bits}\opus.lib" `
+            -DZSTD_INCLUDE_DIR="$env:ZSTD_INCLUDE" `
+            -DZSTD_LIBRARY="$env:ZSTD_LIB" `
             -DOPENSSL_INCLUDE_DIR="${{ steps.strings.outputs.deps-dir }}\openssl${bits}\include" `
             -DLIB_EAY_DEBUG="${{ steps.strings.outputs.deps-dir }}\openssl${bits}\lib\VC\${sslArch}\MTd\libcrypto_static.lib" `
             -DLIB_EAY_RELEASE="${{ steps.strings.outputs.deps-dir }}\openssl${bits}\lib\VC\${sslArch}\MT\libcrypto_static.lib" `
