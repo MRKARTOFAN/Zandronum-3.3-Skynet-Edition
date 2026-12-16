@@ -1,0 +1,1353 @@
+This document contains a list of any out-of-orders commits backported from UZDoom whose nodes failed to merge
+into Zandronum's code base, either because a file is missing or doesn't exist yet, or because the nodes were
+moved into another file that exists in Zandronum by hand. This is simply a way to keep track of changes that
+will need to be re-added once Zandronum's UZDoom base is upgraded.
+
+New entries should contain the Git hash of the commit from https://github.com/UZDoom/UZDoom, the Mercurial hash
+of the commit from https://foss.heptapod.net/zandronum/gzdoom-hg-mirror, the original commit's message, and a
+reason for why the node failed to merge. All missing nodes must be copied and pasted as-is underneath.
+===============================================================================================================
+
+===============================================================================================================
+Git hash: 7a11be86150422174cd7d745ba5b8fe55d44c686
+Mercurial hash: 9761aa28a850960d988e23d1e8de6fe7495c1d39
+Fixed dangling links to garbage collected HUD message objects
+
+https://forum.zdoom.org/viewtopic.php?t=60262
+
+Reason for documentation: "src/g_statusbar/shared_sbar.cpp" doesn't exist in Zandronum yet, so the node had to
+be pasted into "src/g_shared/shared_sbar.cpp" manually instead.
+===============================================================================================================
+
+--- src/g_statusbar/shared_sbar.cpp
++++ src/g_statusbar/shared_sbar.cpp
+@@ -658,7 +658,6 @@
+ {
+ 	DHUDMessageBase *old = NULL;
+ 	DHUDMessageBase **prev;
+-	DObject *container = this;
+ 
+ 	old = (id == 0 || id == 0xFFFFFFFF) ? NULL : DetachMessage (id);
+ 	if (old != NULL)
+@@ -679,14 +678,13 @@
+ 	// it gets drawn back to front.)
+ 	while (*prev != NULL && (*prev)->SBarID > id)
+ 	{
+-		container = *prev;
+ 		prev = &(*prev)->Next;
+ 	}
+ 
+ 	msg->Next = *prev;
+ 	msg->SBarID = id;
+ 	*prev = msg;
+-	GC::WriteBarrier(container, msg);
++	GC::WriteBarrier(msg);
+ }
+ 
+ DEFINE_ACTION_FUNCTION(DBaseStatusBar, AttachMessage)
+
+===============================================================================================================
+Git hash: bb1709228cb0e9b66150094d9d836e50468772b4
+Mercurial hash: f55ca25972fb1946f97c335a712e3cf1e245836d
+Changed FOV from a CCMD to a CVar, allowing players' FOV settings to persist. Also exported SetFOV to PlayerInfo for ZScript.
+
+Reason for documentation: "wadsrc/static/zscript/shared/player.txt" doesn't exist in Zandronum yet, and there's
+no other file that the node can be pasted into.
+===============================================================================================================
+
+--- wadsrc/static/zscript/shared/player.txt
++++ wadsrc/static/zscript/shared/player.txt
+@@ -320,6 +320,7 @@
+ 	native int GetGender();
+ 	native int GetTeam();
+ 	native float GetAutoaim();
++	native void SetFOV(float fov);
+ }
+ 
+ struct PlayerClass native
+
+===============================================================================================================
+Git hash: d64dd1f631fc06e2d453bc18f56c1ba16828fedf
+Mercurial hash: 7520fb9a806916e276499f1271b85fc2904deaec
+Add FOV slider to the display options menu
+
+Reason for documentation: replaced "$DSPLYMNU_FOV" with "FOV" manually, and "wadsrc/static/menudef.zsimple"
+doesn't exist in Zandronum without an alternate file to paste the node into yet.
+===============================================================================================================
+
+--- wadsrc/static/menudef.txt
++++ wadsrc/static/menudef.txt
+@@ -947,6 +947,8 @@
+ 	Slider "$DSPLYMNU_CONTRAST",				"vid_contrast",	   				0.1, 3.0, 0.1
+ 	Slider "$DSPLYMNU_SATURATION",				"vid_saturation",  				-3.0, 3.0, 0.25, 2
+ 	StaticText " "
++	Slider "$DSPLYMNU_FOV",						"fov",							75.0, 120.0, 0.1, 1
++	StaticText " "
+ 	Option "$DSPLYMNU_SPRITESHADOW",			"r_actorspriteshadow", "SpriteShadowModes"
+ 	Option "$DSPLYMNU_CUSTOMINVERTMAP",			"cl_customizeinvulmap", "OnOff"
+ 	ColorPicker "$DSPLYMNU_CUSTOMINVERTC1",		"cl_custominvulmapcolor1"
+
+--- wadsrc/static/menudef.zsimple
++++ wadsrc/static/menudef.zsimple
+@@ -69,7 +69,8 @@
+ 	Slider "$DSPLYMNU_BRIGHTNESS",				"vid_brightness",				-0.8,0.8, 0.05,2
+ 	Slider "$DSPLYMNU_CONTRAST",				"vid_contrast",	   				0.1, 3.0, 0.1
+ 	Slider "$DSPLYMNU_SATURATION",				"vid_saturation",  				-3.0, 3.0, 0.25, 2
+-
++	StaticText " "
++	Slider "$DSPLYMNU_FOV",						"fov",							75.0, 120.0, 0.1, 1
+ 	// commenting this out for now, this menu is so general purpose I am not sure it makes sense, but I'm leaving it here just in case
+ 	// the "full" menu doesn't have some of the options that are in this one.
+ 	//StaticText " "
+
+===============================================================================================================
+Git hash: 276fb7dbb2f43fcb0db6a5fc276495af6254316f
+Mercurial hash: affd5a9240f457f0bfaa33b157fcd299d926aadc
+Add vid_maxfps support for Windows and Linux
+
+Reason for documentation: "src/posix/sdl/sdlglvideo.cpp" doesn't exist in Zandronum yet, so the node had to be
+pasted into "src/sdl/sdlglvideo.cpp" manually instead.
+===============================================================================================================
+
+--- src/posix/sdl/sdlglvideo.cpp
++++ src/posix/sdl/sdlglvideo.cpp
+@@ -459,6 +459,13 @@
+ 
+ void SDLGLFB::SwapBuffers()
+ {
++#ifndef __APPLE__
++	if (vid_maxfps && !cl_capfps)
++	{
++		SEMAPHORE_WAIT(FPSLimitSemaphore)
++	}
++#endif
++
+ 	SDL_GL_SwapWindow (Screen);
+ }
+ 
+
+===============================================================================================================
+Git hash: f79c442df533e26888eb748e14041eb71b1e6ab7
+Mercurial hash: e35343baadcf1f6162bcea92dbfe66f178b63951
+Fixed compilation of SDL backend
+
+Reason for documentation: "src/posix/sdl/sdlglvideo.cpp" doesn't exist in Zandronum yet, so the node had to be
+pasted into "src/sdl/sdlglvideo.cpp" manually instead.
+===============================================================================================================
+
+--- src/posix/sdl/sdlglvideo.cpp
++++ src/posix/sdl/sdlglvideo.cpp
+@@ -49,7 +49,8 @@
+ EXTERN_CVAR (Int, vid_adapter)
+ EXTERN_CVAR (Int, vid_displaybits)
+ EXTERN_CVAR (Int, vid_renderer)
+-
++EXTERN_CVAR (Int, vid_maxfps)
++EXTERN_CVAR (Bool, cl_capfps)
+ 
+ // PUBLIC DATA DEFINITIONS -------------------------------------------------
+ 
+
+===============================================================================================================
+Git hash: 965d602d26167fdec3e6d5c5f6d7f12063d22128
+Mercurial hash: d4a376a7a82ec75eaec0d6c5bbafb9e90d4008cc
+- Improve letterboxing in fullscreen by taking into account animorphic ratio settings.
+- Added more resolutions to the hard coded table (up to 5K).
+- Since we're using scaling for fullscreen, we should probably just use the hard coded table for fullscreen resolutions as well.
+- Fixed: Resolution menu used fake aspect ratio to determine which aspect to file a resolution under.
+- Added a way to use SDL surface blitting instead of accelerated textures.
+
+Reason for documentation: needed the screen resolutions added to the hardcoded table in "sdlvideo.cpp", but the
+commit couldn't be transplanted in its entirety. So, they were added in manually without a transplant.
+===============================================================================================================
+
+@@ -151,6 +154,7 @@
+ 	{ 960, 600 },	// 16:10
+ 	{ 960, 720 },
+ 	{ 1024, 576 },	// 16:9
++	{ 1024, 600 },	// 17:10
+ 	{ 1024, 640 },	// 16:10
+ 	{ 1024, 768 },
+ 	{ 1088, 612 },	// 16:9
+@@ -160,6 +164,7 @@
+ 	{ 1280, 720 },	// 16:9
+ 	{ 1280, 800 },	// 16:10
+ 	{ 1280, 960 },
++	{ 1280, 1024 },	// 5:4
+ 	{ 1360, 768 },	// 16:9
+ 	{ 1400, 787 },	// 16:9
+ 	{ 1400, 875 },	// 16:10
+@@ -168,6 +173,13 @@
+ 	{ 1600, 1000 },	// 16:10
+ 	{ 1600, 1200 },
+ 	{ 1920, 1080 },
++	{ 1920, 1200 },
++	{ 2048, 1536 },
++	{ 2560, 1440 },
++	{ 2560, 1600 },
++	{ 2880, 1800 },
++	{ 3840, 2160 },
++	{ 5120, 2880 }
+ };
+ 
+ static cycle_t BlitCycles;
+
+===============================================================================================================
+Git hash: cab509c4d20f0e5e57099d24792a853a7adaa326
+Mercurial hash: 55827890276e06f7b269245602abed33397b7228
+Various improvements to SDL2 video code.
+
+- Ported the missing resolutions from zdoom.
+- Remove unneeded code which was removed also from zdoom.
+- Uncomment DOUBLEBUFFER GL attribute. It was present in the old SDL_SetVideoMode call code, so why not.
+
+Reason for documentation: needed the missing screen resolutions added to the hardcoded table in "sdlglvideo.cpp",
+but the commit couldn't be transplanted in its entirety. So, they were added in manually without a transplant.
+===============================================================================================================
+
+--- src/posix/sdl/sdlglvideo.cpp
++++ src/posix/sdl/sdlglvideo.cpp
+@@ -77,6 +77,7 @@
+ 	{ 720, 480 },	// 16:10
+ 	{ 720, 540 },
+ 	{ 800, 450 },	// 16:9
++	{ 800, 480 },
+ 	{ 800, 500 },	// 16:10
+ 	{ 800, 600 },
+ 	{ 848, 480 },	// 16:9
+@@ -91,23 +92,33 @@
+ 	{ 1152, 720 },	// 16:10
+ 	{ 1152, 864 },
+ 	{ 1280, 720 },	// 16:9
++	{ 1280, 854 },
+ 	{ 1280, 800 },	// 16:10
+ 	{ 1280, 960 },
+-	{ 1344, 756 },  // 16:9
++	{ 1280, 1024 },	// 5:4
+ 	{ 1360, 768 },	// 16:9
++	{ 1366, 768 },
+ 	{ 1400, 787 },	// 16:9
+ 	{ 1400, 875 },	// 16:10
++	{ 1400, 1050 },
+ 	{ 1440, 900 },
+-	{ 1400, 1050 },
++	{ 1440, 960 },
++	{ 1440, 1080 },
+ 	{ 1600, 900 },	// 16:9
+ 	{ 1600, 1000 },	// 16:10
+ 	{ 1600, 1200 },
+-	{ 1680, 1050 }, // 16:10
+-	{ 1920, 1080 }, // 16:9
+-	{ 1920, 1200 }, // 16:10
+-	{ 2054, 1536 },
+-	{ 2560, 1440 },  // 16:9
+-	{ 2880, 1800 }  // 16:10
++	{ 1920, 1080 },
++	{ 1920, 1200 },
++	{ 2048, 1536 },
++	{ 2560, 1440 },
++	{ 2560, 1600 },
++	{ 2560, 2048 },
++	{ 2880, 1800 },
++	{ 3200, 1800 },
++	{ 3840, 2160 },
++	{ 3840, 2400 },
++	{ 4096, 2160 },
++	{ 5120, 2880 }
+ };
+ 
+ // CODE --------------------------------------------------------------------
+
+===============================================================================================================
+Git hash: 97821a3036f7ba8281f88d39bf2d750bf84c5c61
+Mercurial hash: 332f410234314d6cc183bff244a55a2ad57f103d
+21:9 aspect ratio support
+
+ - vid_aspect 6 forces 21:9
+
+Reason for documentation: "src/posix/sdl/hardware.cpp" doesn't exist in Zandronum yet, so the node had to be
+pasted into "src/sdl/hardware.cpp" manually instead.
+===============================================================================================================
+
+--- src/posix/sdl/hardware.cpp
++++ src/posix/sdl/hardware.cpp
+@@ -308,7 +308,7 @@
+ 
+ CCMD (vid_listmodes)
+ {
+-	static const char *ratios[5] = { "", " - 16:9", " - 16:10", "", " - 5:4" };
++	static const char *ratios[6] = { "", " - 16:9", " - 16:10", "", " - 5:4", " - 21:9" };
+ 	int width, height, bits;
+ 	bool letterbox;
+ 
+@@ -325,7 +325,7 @@
+ 			int ratio = CheckRatio (width, height);
+ 			Printf (thisMode ? PRINT_BOLD : PRINT_HIGH,
+ 				"%s%4d x%5d x%3d%s%s\n",
+-				thisMode || !(ratio & 3) ? "" : TEXTCOLOR_GOLD,
++				thisMode || !IsRatioWidescreen(ratio) ? "" : TEXTCOLOR_GOLD,
+ 				width, height, bits,
+ 				ratios[ratio],
+ 				thisMode || !letterbox ? "" : TEXTCOLOR_BROWN " LB"
+
+===============================================================================================================
+Git hash: a4705c84047baee72f23db8709a686e8a663a843
+Mercurial hash: ad619c34ce09e0d688afe6efa76cd2a2ad9f084e
+vid_listmodes crash fix
+
+Reason for documentation: "src/posix/sdl/hardware.cpp" doesn't exist in Zandronum yet, so the node had to be
+pasted into "src/sdl/hardware.cpp" manually instead.
+===============================================================================================================
+
+--- src/posix/sdl/hardware.cpp
++++ src/posix/sdl/hardware.cpp
+@@ -308,7 +308,7 @@
+ 
+ CCMD (vid_listmodes)
+ {
+-	static const char *ratios[6] = { "", " - 16:9", " - 16:10", "", " - 5:4", " - 21:9" };
++	static const char *ratios[6] = { "", " - 16:9", " - 16:10", "", " - 5:4", "", " - 21:9" };
+ 	int width, height, bits;
+ 	bool letterbox;
+ 
+
+===============================================================================================================
+Git hash: 79f07143410af621bde29efaba21d4a4d340e1dc
+Mercurial hash: d372f0121321976680472c3d725b418f9d95d5f1
+Update ratios[] tables for SDL and Cocoa
+
+Reason for documentation: "src/posix/cocoa/i_video.mm" doesn't exist in Zandronum yet, and there's no other file
+that the first node can be pasted into. Likewise, "src/posix/sdl/hardware.cpp" doesn't exist yet either, so the
+second node had to be pasted into "src/sdl/hardware.cpp" manually instead.
+===============================================================================================================
+
+--- src/posix/cocoa/i_video.mm
++++ src/posix/cocoa/i_video.mm
+@@ -1170,7 +1170,7 @@
+ 		return;
+ 	}
+ 
+-	static const char* const ratios[5] = { "", " - 16:9", " - 16:10", " - 17:10", " - 5:4" };
++	static const char* const ratios[7] = { "", " - 16:9", " - 16:10", " - 17:10", " - 5:4", "", " - 21:9" };
+ 	int width, height;
+ 	bool letterbox;
+ 
+
+--- src/posix/sdl/hardware.cpp
++++ src/posix/sdl/hardware.cpp
+@@ -308,7 +308,7 @@
+ 
+ CCMD (vid_listmodes)
+ {
+-	static const char *ratios[6] = { "", " - 16:9", " - 16:10", "", " - 5:4", "", " - 21:9" };
++	static const char *ratios[7] = { "", " - 16:9", " - 16:10", "", " - 5:4", "", " - 21:9" };
+ 	int width, height, bits;
+ 	bool letterbox;
+ 
+
+===============================================================================================================
+Git hash: 16d8af6b77cb8468c5191750150bfd684c7a1158
+Mercurial hash: ddd8eabdc0fddb35c9acb4f72b39bb654e98e03a
+Add some 21:9 resolutions
+
+Reason for documentation: "src/posix/cocoa/i_video.mm" doesn't exist in Zandronum yet, and there's no other file
+that the first node can be pasted into. Likewise, "src/posix/sdl/sdlvideo.cpp" doesn't exist yet either, so the
+second node had to be pasted into "src/sdl/sdlvideo.cpp" manually instead.
+===============================================================================================================
+
+--- src/posix/cocoa/i_video.mm
++++ src/posix/cocoa/i_video.mm
+@@ -357,6 +357,7 @@
+ 	{ 1152,  648 },	// 16:9
+ 	{ 1152,  720 },	// 16:10
+ 	{ 1152,  864 },
++	{ 1280,  540 }, // 21:9
+ 	{ 1280,  720 },	// 16:9
+ 	{ 1280,  854 },
+ 	{ 1280,  800 },	// 16:10
+@@ -379,15 +380,18 @@
+ 	{ 2048, 1152 }, // 16:9, iMac Retina 4K 21.5", HiDPI off
+ 	{ 2048, 1536 },
+ 	{ 2304, 1440 }, // 16:10, MacBook Retina 12"
++	{ 2560, 1080 }, // 21:9
+ 	{ 2560, 1440 },
+ 	{ 2560, 1600 },
+ 	{ 2560, 2048 },
+ 	{ 2880, 1800 }, // 16:10, MacBook Pro Retina 15"
+ 	{ 3200, 1800 },
++	{ 3440, 1440 }, // 21:9
+ 	{ 3840, 2160 },
+ 	{ 3840, 2400 },
+ 	{ 4096, 2160 },
+ 	{ 4096, 2304 }, // 16:9, iMac Retina 4K 21.5"
++	{ 5120, 2160 }, // 21:9
+ 	{ 5120, 2880 }  // 16:9, iMac Retina 5K 27"
+ };
+ 
+
+--- src/posix/sdl/sdlvideo.cpp
++++ src/posix/sdl/sdlvideo.cpp
+@@ -162,6 +162,7 @@
+ 	{ 1152, 648 },	// 16:9
+ 	{ 1152, 720 },	// 16:10
+ 	{ 1152, 864 },
++	{ 1280, 540 },	// 21:9
+ 	{ 1280, 720 },	// 16:9
+ 	{ 1280, 854 },
+ 	{ 1280, 800 },	// 16:10
+@@ -182,14 +183,17 @@
+ 	{ 1920, 1080 },
+ 	{ 1920, 1200 },
+ 	{ 2048, 1536 },
++	{ 2560, 1080 }, // 21:9
+ 	{ 2560, 1440 },
+ 	{ 2560, 1600 },
+ 	{ 2560, 2048 },
+ 	{ 2880, 1800 },
+ 	{ 3200, 1800 },
++	{ 3440, 1440 }, // 21:9
+ 	{ 3840, 2160 },
+ 	{ 3840, 2400 },
+ 	{ 4096, 2160 },
++	{ 5120, 2160 }, // 21:9
+ 	{ 5120, 2880 }
+ };
+ 
+
+===============================================================================================================
+Git hash: 3ca5a550fa380e463907c067607c37ab0f337d90
+Mercurial hash: 829fe5e38c8cfa23ac3eb7ad79d06393a4258459
+Add support for the "BUSY" script flag.
+This flag allows the script to skip the runaway limit.
+
+Reason for documentation: "src/playsim/p_acs.cpp" and "src/playsim/p_acs.h" don't exist in Zandronum yet, so the
+nodes were manually pasted into "src/p_acs.cpp" and "src/p_acs.h" respectively.
+===============================================================================================================
+
+--- src/playsim/p_acs.cpp
++++ src/playsim/p_acs.cpp
+@@ -6961,13 +6961,14 @@
+ 	ACSLocalArrays noarrays;
+ 	ACSLocalArrays *localarrays = &noarrays;
+ 	ScriptFunction *activeFunction = NULL;
++	ScriptPtr *ptr;
+ 	FRemapTable *translation = 0;
+ 	int resultValue = 1;
+ 	int transi = -1;
+ 
+ 	if (InModuleScriptNumber >= 0)
+ 	{
+-		ScriptPtr *ptr = activeBehavior->GetScriptPtr(InModuleScriptNumber);
++		ptr = activeBehavior->GetScriptPtr(InModuleScriptNumber);
+ 		assert(ptr != NULL);
+ 		if (ptr != NULL)
+ 		{
+@@ -7048,7 +7049,7 @@
+ 
+ 	while (state == SCRIPT_Running)
+ 	{
+-		if (++runaway > 2000000)
++		if ( (++runaway > 2000000) && ptr && !(ptr->Flags & SCRIPTF_Busy) )
+ 		{
+ 			Printf ("Runaway %s terminated\n", ScriptPresentation(script).GetChars());
+ 			state = SCRIPT_PleaseRemove;
+
+--- src/playsim/p_acs.h
++++ src/playsim/p_acs.h
+@@ -341,6 +341,7 @@
+ {
+ 	SCRIPTF_Net = 0x0001,		 // Safe to "puke" in multiplayer
+ 	SCRIPTF_ClientSide = 0x0002, // Executed locally for clients but not across them
++	SCRIPTF_Busy = 0x0004,		 // [TDRR] Not affected by the runaway script limit
+ };
+ 
+ enum ACSFormat { ACS_Old, ACS_Enhanced, ACS_LittleEnhanced, ACS_Unknown };
+
+===============================================================================================================
+Git hash: d26d39ba729220f64d93a71790f2ccc8ec54e56c
+Mercurial hash: 641d346c4c7e8643138cc3346ff22310a41ef598
+Fixed unnecessary runaway counter increase and uninitialized value.
+
+Reason for documentation: "src/playsim/p_acs.cpp" doesn't exist in Zandronum yet, so the nodes were manually
+pasted into "src/p_acs.cpp" instead.
+===============================================================================================================
+
+--- src/playsim/p_acs.cpp
++++ src/playsim/p_acs.cpp
+@@ -6961,7 +6961,7 @@
+ 	ACSLocalArrays noarrays;
+ 	ACSLocalArrays *localarrays = &noarrays;
+ 	ScriptFunction *activeFunction = NULL;
+-	ScriptPtr *ptr;
++	ScriptPtr *ptr = nullptr;
+ 	FRemapTable *translation = 0;
+ 	int resultValue = 1;
+ 	int transi = -1;
+@@ -7049,7 +7049,7 @@
+ 
+ 	while (state == SCRIPT_Running)
+ 	{
+-		if ( (++runaway > 2000000) && ptr && !(ptr->Flags & SCRIPTF_Busy) )
++		if ( ptr && !(ptr->Flags & SCRIPTF_Busy) && (++runaway > 2000000) )
+ 		{
+ 			Printf ("Runaway %s terminated\n", ScriptPresentation(script).GetChars());
+ 			state = SCRIPT_PleaseRemove;
+
+===============================================================================================================
+Git hash: 67b3ea2d01949a69ae2459f9eb4c144fc87331b1
+Mercurial hash: 5c74832c0f7700cc61ccc291235924a8c74221d5
+attempt to remove class limit
+
+Reason for documentation: "src/playsim/d_player.h" and "wadsrc/static/zscript/shared/player.zs" don't exist in
+Zandronum yet. The node from the former was manually pasted into "src/d_player.h" instead, but there's no other
+file that the node from the latter can be pasted into.
+===============================================================================================================
+
+--- src/playsim/d_player.h
++++ src/playsim/d_player.h
+@@ -354,7 +354,7 @@
+ 										// is used during levels
+ 
+ 	int			inventorytics = 0;
+-	uint8_t		CurrentPlayerClass = 0;		// class # for this player instance
++	int			CurrentPlayerClass = 0;		// class # for this player instance
+ 
+ 	int			frags[MAXPLAYERS] = {};		// kills of other players
+ 	int			fragcount = 0;				// [RH] Cumulative frags for this player
+
+--- wadsrc/static/zscript/actors/player/player.zs
++++ wadsrc/static/zscript/actors/player/player.zs
+@@ -2898,7 +2898,7 @@
+ 	native uint oldbuttons;
+ 	native int health;
+ 	native clearscope int inventorytics;
+-	native uint8 CurrentPlayerClass;
++	native int CurrentPlayerClass;
+ 	native int frags[MAXPLAYERS];
+ 	native int fragcount;
+ 	native int lastkilltime;
+
+===============================================================================================================
+Git hash: 2f4dc1795496ba25217bc0a28325a993039675b0
+Mercurial hash: e5ff8134f0bdb68b207b9714fe52791676bb4274
+Add support for face sprite Y flipping
+
+Reason for documentation: Some nodes weren't transplanted and left out because they are based on changes added
+in 6ab480e89424b624c2b65cc3607f9c14dd6305ff (from gzdoom-hg-mirror) that Zandronum didn't backport yet.
+===============================================================================================================
+
+--- src/r_things.cpp
++++ src/r_things.cpp
+@@ -759,16 +781,16 @@
+ 	if (spritescaleX < 0)
+ 	{
+ 		spritescaleX = -spritescaleX;
+-		flip = !flip;
++		renderflags ^= RF_XFLIP;
+ 	}
+ 	if (voxel == NULL && (tex == NULL || tex->UseType == FTexture::TEX_Null))
+ 	{
+ 		return;
+ 	}
+ 
+-	if ((thing->renderflags & RF_SPRITETYPEMASK) == RF_WALLSPRITE)
++	if ((renderflags & RF_SPRITETYPEMASK) == RF_WALLSPRITE)
+ 	{
+-		R_ProjectWallSprite(thing, fx, fy, fz, picnum, spritescaleX, spritescaleY, flip);
++		R_ProjectWallSprite(thing, fx, fy, fz, picnum, spritescaleX, spritescaleY, renderflags);
+ 		return;
+ 	}
+ 
+@@ -1035,7 +1054,7 @@
+ 	}
+ }
+ 
+-static void R_ProjectWallSprite(AActor *thing, fixed_t fx, fixed_t fy, fixed_t fz, FTextureID picnum, fixed_t xscale, fixed_t yscale, INTBOOL flip)
++static void R_ProjectWallSprite(AActor *thing, fixed_t fx, fixed_t fy, fixed_t fz, FTextureID picnum, fixed_t xscale, fixed_t yscale, int renderflags)
+ {
+ 	FWallCoords wallc;
+ 	int x1, x2;
+@@ -1089,7 +1108,7 @@
+ 	vis->gzt = gzt;
+ 	vis->deltax = fx - viewx;
+ 	vis->deltay = fy - viewy;
+-	vis->renderflags = thing->renderflags;
++	vis->renderflags = renderflags;
+ 	if(thing->flags5 & MF5_BRIGHT) vis->renderflags |= RF_FULLBRIGHT; // kg3D
+ 	vis->Style.RenderStyle = thing->RenderStyle;
+ 	vis->FillColor = thing->fillcolor;
+
+===============================================================================================================
+Git hash: 238046655c13329a150d65e27d344bf93f38792c
+Mercurial hash: 5004c657ffec525bf20042df06daf3d3be5f1574
+- wrapped all accesses to the sector tag into accessor functions, as preparation for allowing multiple tags per sector.
+
+Reason for documentation: Zandronum doesn't have, or use, "src/fragglescript/t_func.cpp".
+===============================================================================================================
+
+--- src/fragglescript/t_func.cpp
++++ src/fragglescript/t_func.cpp
+@@ -1158,7 +1158,7 @@
+ 	}
+ 
+ 	t_return.type = svt_int;
+-	t_return.value.i = mo ? mo->Sector->tag : 0; // nullptr check
++	t_return.value.i = mo ? mo->Sector->GetTag() : 0; // nullptr check
+ }
+ 
+ //==========================================================================
+@@ -4291,7 +4291,7 @@
+ 
+ 		while ((mo=it.Next()))
+ 		{
+-			if (mo->flags3&MF3_ISMONSTER && mo->Sector->tag==tag) P_DamageMobj(mo, NULL, NULL, 1000000, NAME_Massacre);
++			if (mo->flags3&MF3_ISMONSTER && mo->Sector->HasTag(tag)) P_DamageMobj(mo, NULL, NULL, 1000000, NAME_Massacre);
+ 		}
+ 	}
+ }
+@@ -4388,19 +4388,9 @@
+ 	{
+ 		for (int secnum = -1; (secnum = P_FindSectorFromTag (t_argv[0].value.i, secnum)) >= 0; ) 
+ 		{
+-			sectors[secnum].tag=t_argv[1].value.i;
++			sectors[secnum].SetTag(t_argv[1].value.i);
+ 		}
+-
+-		// Recreate the hash tables
+-		int i;
+-
+-		for (i=numsectors; --i>=0; ) sectors[i].firsttag = -1;
+-		for (i=numsectors; --i>=0; )
+-		{
+-			int j = (unsigned) sectors[i].tag % (unsigned) numsectors;
+-			sectors[i].nexttag = sectors[j].firsttag;
+-			sectors[j].firsttag = i;
+-		}
++		sector_t::HashTags();
+ 	}
+ }
+ 
+
+===============================================================================================================
+Git hash: 2faf836aa143afa2fd378a8fc90effb029d3ce23
+Mercurial hash: c68ef21b88dc03bd8f01b06328cd6630a655258f
+- some minor rework of tag access interface after I realized that some stuff (e.g. Strife's scrolling sector special) need the primary tag to treated specially.
+
+Reason for documentation: Zandronum doesn't have, or use, "src/fragglescript/t_func.cpp".
+===============================================================================================================
+
+--- src/fragglescript/t_func.cpp
++++ src/fragglescript/t_func.cpp
+@@ -1158,7 +1158,7 @@
+ 	}
+ 
+ 	t_return.type = svt_int;
+-	t_return.value.i = mo ? mo->Sector->GetTag() : 0; // nullptr check
++	t_return.value.i = mo ? mo->Sector->GetMainTag() : 0; // nullptr check
+ }
+ 
+ //==========================================================================
+@@ -4388,7 +4388,8 @@
+ 	{
+ 		for (int secnum = -1; (secnum = P_FindSectorFromTag (t_argv[0].value.i, secnum)) >= 0; ) 
+ 		{
+-			sectors[secnum].SetTag(t_argv[1].value.i);
++			sectors[secnum].ClearTags();
++			sectors[secnum].SetMainTag(t_argv[1].value.i);
+ 		}
+ 		sector_t::HashTags();
+ 	}
+
+===============================================================================================================
+Git hash: 425e5b9ffcba30d8bf212a7a76759bab2dc0e73b
+Mercurial hash: 4044a7a19a3c39fcdced888cecb8f5afc929bacd
+- replaced P_FindSectorFromTag with an FSectorTagIterator class.
+
+This is done to encapsulate the gory details of tag search in one place so that the implementation of multiple tags per sector remains contained to a few isolated spots in the code.
+This also moves the special 'tag == 0 -> activate backsector' handling into the iterator class.
+
+Reason for documentation: Zandronum doesn't have "src/fragglescript/t_func.cpp" or "src/fragglescript/t_script.cpp".
+===============================================================================================================
+
+--- src/fragglescript/t_func.cpp
++++ src/fragglescript/t_func.cpp
+@@ -312,18 +312,24 @@
+ // sectors directly by passing a negative value
+ //
+ //==========================================================================
+-int T_FindSectorFromTag(int tagnum,int startsector)
++class FSSectorTagIterator : public FSectorTagIterator
+ {
+-	if (tagnum<=0)
++public:
++	FSSectorTagIterator(int tag)
++		: FSectorTagIterator(tag)
+ 	{
+-		if (startsector<0)
++		if (tag < 0)
+ 		{
+-			if (tagnum==-32768) return 0;
+-			if (-tagnum<numsectors) return -tagnum;
++			searchtag = INT_MIN;
++			start = tag == -32768? 0 : -tag < numsectors? -tag : -1;
+ 		}
+-		return -1;
+ 	}
+-	return P_FindSectorFromTag(tagnum,startsector);
++};
++
++inline int T_FindFirstSectorFromTag(int tagnum)
++{
++	FSSectorTagIterator it(tagnum);
++	return it.Next();
+ }
+ 
+ 
+@@ -1536,7 +1542,8 @@
+ 		tagnum = intvalue(t_argv[0]);
+ 		
+ 		int i=-1;
+-		while ((i = T_FindSectorFromTag(tagnum, i)) >= 0)
++		FSSectorTagIterator itr(tagnum);
++		while ((i = itr.Next()) >= 0)
+ 		{
+ 			sector = &sectors[i];
+ 			S_Sound(sector, CHAN_BODY, T_FindSound(stringvalue(t_argv[1])), 1.0f, ATTN_NORM);
+@@ -1595,7 +1602,8 @@
+ 			
+ 			// set all sectors with tag
+ 			
+-			while ((i = T_FindSectorFromTag(tagnum, i)) >= 0)
++			FSSectorTagIterator itr(tagnum);
++			while ((i = itr.Next()) >= 0)
+ 			{
+ 				if (sectors[i].floordata) continue;	// don't move floors that are active!
+ 
+@@ -1612,7 +1620,7 @@
+ 		}
+ 		else
+ 		{
+-			secnum = T_FindSectorFromTag(tagnum, -1);
++			secnum = T_FindFirstSectorFromTag(tagnum);
+ 			if(secnum < 0)
+ 			{ 
+ 				script_error("sector not found with tagnum %i\n", tagnum); 
+@@ -1671,7 +1679,8 @@
+ 		
+ 		// move all sectors with tag
+ 		
+-		while ((secnum = T_FindSectorFromTag(tagnum, secnum)) >= 0)
++		FSSectorTagIterator itr(tagnum);
++		while ((secnum = itr.Next()) >= 0)
+ 		{
+ 			sec = &sectors[secnum];
+ 			// Don't start a second thinker on the same floor
+@@ -1733,7 +1742,8 @@
+ 			dest = fixedvalue(t_argv[1]);
+ 			
+ 			// set all sectors with tag
+-			while ((i = T_FindSectorFromTag(tagnum, i)) >= 0)
++			FSSectorTagIterator itr(tagnum);
++			while ((i = itr.Next()) >= 0)
+ 			{
+ 				if (sectors[i].ceilingdata) continue;	// don't move ceilings that are active!
+ 
+@@ -1750,7 +1760,7 @@
+ 		}
+ 		else
+ 		{
+-			secnum = T_FindSectorFromTag(tagnum, -1);
++			secnum = T_FindFirstSectorFromTag(tagnum);
+ 			if(secnum < 0)
+ 			{ 
+ 				script_error("sector not found with tagnum %i\n", tagnum); 
+@@ -1823,7 +1833,8 @@
+ 		silent=t_argc>4 ? intvalue(t_argv[4]):1;
+ 		
+ 		// move all sectors with tag
+-		while ((secnum = T_FindSectorFromTag(tagnum, secnum)) >= 0)
++		FSSectorTagIterator itr(tagnum);
++		while ((secnum = itr.Next()) >= 0)
+ 		{
+ 			sec = &sectors[secnum];
+ 			
+@@ -1851,7 +1862,7 @@
+ 		tagnum = intvalue(t_argv[0]);
+ 		
+ 		// argv is sector tag
+-		secnum = T_FindSectorFromTag(tagnum, -1);
++		secnum = T_FindFirstSectorFromTag(tagnum);
+ 		
+ 		if(secnum < 0)
+ 		{ 
+@@ -1865,7 +1876,8 @@
+ 			int i = -1;
+ 			
+ 			// set all sectors with tag
+-			while ((i = T_FindSectorFromTag(tagnum, i)) >= 0)
++			FSSectorTagIterator itr(tagnum);
++			while ((i = itr.Next()) >= 0)
+ 			{
+ 				sectors[i].SetLightLevel(intvalue(t_argv[1]));
+ 			}
+@@ -1984,7 +1996,8 @@
+ 		destlevel = intvalue(t_argv[1]);
+ 		speed = t_argc>2 ? intvalue(t_argv[2]) : 1;
+ 		
+-		for (i = -1; (i = P_FindSectorFromTag(sectag,i)) >= 0;) 
++		FSectorTagIterator it(sectag);
++		while ((i = it.Next()) >= 0)
+ 		{
+ 			if (!sectors[i].lightingdata) new DLightLevel(&sectors[i],destlevel,speed);
+ 		}
+@@ -2006,7 +2019,7 @@
+ 		tagnum = intvalue(t_argv[0]);
+ 		
+ 		// argv is sector tag
+-		secnum = T_FindSectorFromTag(tagnum, -1);
++		secnum = T_FindFirstSectorFromTag(tagnum);
+ 		
+ 		if(secnum < 0)
+ 		{ script_error("sector not found with tagnum %i\n", tagnum); return;}
+@@ -2019,7 +2032,8 @@
+ 			FTextureID picnum = TexMan.GetTexture(t_argv[1].string, FTexture::TEX_Flat, FTextureManager::TEXMAN_Overridable);
+ 			
+ 			// set all sectors with tag
+-			while ((i = T_FindSectorFromTag(tagnum, i)) >= 0)
++			FSSectorTagIterator itr(tagnum);
++			while ((i = itr.Next()) >= 0)
+ 			{
+ 				sectors[i].SetTexture(sector_t::floor, picnum);
+ 			}
+@@ -2057,7 +2071,7 @@
+ 	tagnum = intvalue(t_argv[0]);
+ 	
+ 	// argv is sector tag
+-	secnum = T_FindSectorFromTag(tagnum, -1);
++	secnum = T_FindFirstSectorFromTag(tagnum);
+ 	
+ 	if(secnum < 0)
+ 	{ script_error("sector not found with tagnum %i\n", tagnum); return;}
+@@ -2068,7 +2082,8 @@
+ 	{
+ 		DWORD cm = R_ColormapNumForName(t_argv[1].value.s);
+ 
+-		while ((i = T_FindSectorFromTag(tagnum, i)) >= 0)
++		FSSectorTagIterator itr(tagnum);
++		while ((i = itr.Next()) >= 0)
+ 		{
+ 			sectors[i].midmap=cm;
+ 			sectors[i].heightsec=&sectors[i];
+@@ -2094,7 +2109,7 @@
+ 		tagnum = intvalue(t_argv[0]);
+ 		
+ 		// argv is sector tag
+-		secnum = T_FindSectorFromTag(tagnum, -1);
++		secnum = T_FindFirstSectorFromTag(tagnum);
+ 		
+ 		if(secnum < 0)
+ 		{ script_error("sector not found with tagnum %i\n", tagnum); return;}
+@@ -2107,7 +2122,8 @@
+ 			FTextureID picnum = TexMan.GetTexture(t_argv[1].string, FTexture::TEX_Flat, FTextureManager::TEXMAN_Overridable);
+ 			
+ 			// set all sectors with tag
+-			while ((i = T_FindSectorFromTag(tagnum, i)) >= 0)
++			FSSectorTagIterator itr(tagnum);
++			while ((i = itr.Next()) >= 0)
+ 			{
+ 				sectors[i].SetTexture(sector_t::ceiling, picnum);
+ 			}
+@@ -4201,7 +4217,7 @@
+ 	{
+ 		tagnum = intvalue(t_argv[0]);
+ 		
+-		secnum = T_FindSectorFromTag(tagnum, -1);
++		secnum = T_FindFirstSectorFromTag(tagnum);
+ 		
+ 		if(secnum < 0)
+ 		{ 
+@@ -4222,7 +4238,8 @@
+ 		else return;
+ 
+ 		// set all sectors with tag
+-		while ((i = T_FindSectorFromTag(tagnum, i)) >= 0)
++		FSSectorTagIterator itr(tagnum);
++		while ((i = itr.Next()) >= 0)
+ 		{
+ 			sectors[i].ColorMap = GetSpecialLights (color, sectors[i].ColorMap->Fade, 0);
+ 		}
+@@ -4314,7 +4331,7 @@
+ 		tagnum = intvalue(t_argv[0]);
+ 		
+ 		// argv is sector tag
+-		secnum = T_FindSectorFromTag(tagnum, -1);
++		secnum = T_FindFirstSectorFromTag(tagnum);
+ 		
+ 		if(secnum < 0)
+ 		{ script_error("sector not found with tagnum %i\n", tagnum); return;}
+@@ -4327,7 +4344,8 @@
+ 			int spec = intvalue(t_argv[1]);
+ 			
+ 			// set all sectors with tag
+-			while ((i = T_FindSectorFromTag(tagnum, i)) >= 0)
++			FSSectorTagIterator itr(tagnum);
++			while ((i = itr.Next()) >= 0)
+ 			{
+ 				sectors[i].special = spec;
+ 			}
+@@ -4386,7 +4404,9 @@
+ {
+ 	if (CheckArgs(2))
+ 	{
+-		for (int secnum = -1; (secnum = P_FindSectorFromTag (t_argv[0].value.i, secnum)) >= 0; ) 
++		FSectorTagIterator it(t_argv[0].value.i);
++		int secnum;
++		while ((secnum = it.Next()) >= 0)
+ 		{
+ 			sectors[secnum].ClearTags();
+ 			sectors[secnum].SetMainTag(t_argv[1].value.i);
+
+--- src/fragglescript/t_script.cpp
++++ src/fragglescript/t_script.cpp
+@@ -452,9 +452,9 @@
+ 		
+     case wt_tagwait:
+ 		{
+-			int secnum = -1;
+-			
+-			while ((secnum = P_FindSectorFromTag(script->wait_data, secnum)) >= 0)
++			int secnum;
++			FSectorTagIterator itr(script->wait_data);
++			while ((secnum = itr.Next()) >= 0)
+ 			{
+ 				sector_t *sec = &sectors[secnum];
+ 				if(sec->floordata || sec->ceilingdata || sec->lightingdata)
+
+===============================================================================================================
+Git hash: 47543bb7669b6791a98b6f195fd98afa1d539829
+Mercurial hash: 472187423b34abc239a722ddb2d3bcb0a7002124
+- while we're at it, let's also wrap line ID searches in an iterator class so that we can do multiple IDs per line later as well.
+
+Reason for documentation: Zandronum doesn't have, or use, "src/fragglescript/t_func.cpp".
+===============================================================================================================
+
+--- src/fragglescript/t_func.cpp
++++ src/fragglescript/t_func.cpp
+@@ -2297,9 +2297,11 @@
+ 		{
+ 			blocking=blocks[blocking];
+ 			int tag=intvalue(t_argv[0]);
+-			for (int i = -1; (i = P_FindLineFromID(tag, i)) >= 0;) 
++			FLineIdIterator itr(tag);
++			int i;
++			while ((i = itr.Next()) >= 0)
+ 			{
+-				lines[i].flags = (lines[i].flags & ~(ML_BLOCKING|ML_BLOCKEVERYTHING)) | blocking;
++				lines[i].flags = (lines[i].flags & ~(ML_BLOCKING | ML_BLOCKEVERYTHING)) | blocking;
+ 			}
+ 		}
+ 	}
+@@ -2318,7 +2320,9 @@
+ 		int blocking = intvalue(t_argv[1]) ? ML_BLOCKMONSTERS : 0;
+ 		int tag=intvalue(t_argv[0]);
+ 
+-		for (int i = -1; (i = P_FindLineFromID(tag, i)) >= 0;) 
++		FLineIdIterator itr(tag);
++		int i;
++		while ((i = itr.Next()) >= 0)
+ 		{
+ 			lines[i].flags = (lines[i].flags & ~ML_BLOCKMONSTERS) | blocking;
+ 		}
+@@ -2373,12 +2377,13 @@
+ 			texture = stringvalue(t_argv[3]);
+ 			texturenum = TexMan.GetTexture(texture, FTexture::TEX_Wall, FTextureManager::TEXMAN_Overridable);
+ 			
+-			for (i = -1; (i = P_FindLineFromID(tag, i)) >= 0;) 
++			FLineIdIterator itr(tag);
++			while ((i = itr.Next()) >= 0)
+ 			{
+ 				// bad sidedef, Hexen just SEGV'd here!
+-				if(lines[i].sidedef[side] != NULL)
++				if (lines[i].sidedef[side] != NULL)
+ 				{
+-					if (position >=0 && position <=2)
++					if (position >= 0 && position <= 2)
+ 					{
+ 						lines[i].sidedef[side]->SetTexture(position, texturenum);
+ 					}
+@@ -2392,7 +2397,8 @@
+ 			int sections = intvalue(t_argv[3]); 
+ 			
+ 			// set all sectors with tag 
+-			for (i = -1; (i = P_FindLineFromID(tag, i)) >= 0;) 
++			FLineIdIterator itr(tag);
++			while ((i = itr.Next()) >= 0)
+ 			{ 
+ 				side_t *sided = lines[i].sidedef[side];
+ 				if(sided != NULL)
+@@ -4373,7 +4379,8 @@
+ 		id=intvalue(t_argv[0]);
+ 		spec=intvalue(t_argv[1]);
+ 		if (t_argc>2) tag=intvalue(t_argv[2]);
+-		for (i = -1; (i = P_FindLineFromID (id, i)) >= 0; )
++		FLineIdIterator itr(id);
++		while ((i = itr.Next()) >= 0)
+ 		{
+ 			if (t_argc==2) tag=lines[i].id;
+ 			maplinedef_t mld;
+
+===============================================================================================================
+Git hash: 902593198b3b8f7cb5314375707085d483b9e85b
+Mercurial hash: 28e0072e05f5a4a6e0b1db917ef93fb7133e3a27
+- wrapped all line ID accesss just like sector tags
+
+Reason for documentation: Zandronum doesn't have, or use, "src/fragglescript/t_func.cpp".
+===============================================================================================================
+
+--- src/fragglescript/t_func.cpp
++++ src/fragglescript/t_func.cpp
+@@ -4382,16 +4382,17 @@
+ 		FLineIdIterator itr(id);
+ 		while ((i = itr.Next()) >= 0)
+ 		{
+-			if (t_argc==2) tag=lines[i].id;
++			if (t_argc == 2) tag = lines[i].GetMainId();
+ 			maplinedef_t mld;
+-			mld.special=spec;
+-			mld.tag=tag;
+-			mld.flags=0;
++			mld.special = spec;
++			mld.tag = tag;
++			mld.flags = 0;
+ 			int f = lines[i].flags;
+-			P_TranslateLineDef(&lines[i], &mld);	
+-			lines[i].id=tag;
+-			lines[i].flags = (lines[i].flags & (ML_MONSTERSCANACTIVATE|ML_REPEAT_SPECIAL|ML_SPAC_MASK|ML_FIRSTSIDEONLY)) |
+-										(f & ~(ML_MONSTERSCANACTIVATE|ML_REPEAT_SPECIAL|ML_SPAC_MASK|ML_FIRSTSIDEONLY));
++			P_TranslateLineDef(&lines[i], &mld);
++			lines[i].ClearIds();
++			lines[i].SetMainId(tag);
++			lines[i].flags = (lines[i].flags & (ML_MONSTERSCANACTIVATE | ML_REPEAT_SPECIAL | ML_SPAC_MASK | ML_FIRSTSIDEONLY)) |
++				(f & ~(ML_MONSTERSCANACTIVATE | ML_REPEAT_SPECIAL | ML_SPAC_MASK | ML_FIRSTSIDEONLY));
+ 
+ 		}
+ 	}
+
+===============================================================================================================
+Git hash: 203f88ce6efb0811c06ce2b88085f876102ba42d
+Mercurial hash: 4f3fbf49f1d2adf24b70f804ce055ca8cb799c4f
+- some sanitizing of sector tag/line id management:
+
+* make setting the line ID with P_TranslateLineDef explicit because there's one FraggleScript function that needs to work around the changes caused by this. There's also some functions setting only a temporary linedef. These would inevitably cause problems if the underlying data gets changed.
+* remove FS function 'ChangeTag'. Fortunately this was just some long forgotten test stuff that can be removed without affecting any maps, but the feature would cause some serious problems in a more complex system.
+
+With these changes it is guaranteed that after map setup the tag/ids won't change anymore.
+
+Reason for documentation: Zandronum doesn't have, or use, "src/fragglescript/t_func.cpp".
+===============================================================================================================
+
+--- src/fragglescript/t_func.cpp
++++ src/fragglescript/t_func.cpp
+@@ -67,6 +67,7 @@
+ #include "v_font.h"
+ #include "r_data/colormaps.h"
+ #include "farchive.h"
++#include "p_setup.h"
+ 
+ static FRandom pr_script("FScript");
+ 
+@@ -2226,9 +2227,6 @@
+ //
+ //==========================================================================
+ 
+-// any linedef type
+-extern void P_TranslateLineDef (line_t *ld, maplinedef_t *mld);
+-
+ void FParser::SF_LineTrigger()
+ {
+ 	if (CheckArgs(1))
+@@ -2237,7 +2235,7 @@
+ 		maplinedef_t mld;
+ 		mld.special=intvalue(t_argv[0]);
+ 		mld.tag=t_argc > 1 ? intvalue(t_argv[1]) : 0;
+-		P_TranslateLineDef(&line, &mld);
++		P_TranslateLineDef(&line, &mld, false);
+ 		P_ExecuteSpecial(line.special, NULL, Script->trigger, false, 
+ 			line.args[0],line.args[1],line.args[2],line.args[3],line.args[4]); 
+ 	}
+@@ -4382,15 +4380,12 @@
+ 		FLineIdIterator itr(id);
+ 		while ((i = itr.Next()) >= 0)
+ 		{
+-			if (t_argc == 2) tag = lines[i].GetMainId();
+ 			maplinedef_t mld;
+ 			mld.special = spec;
+ 			mld.tag = tag;
+ 			mld.flags = 0;
+ 			int f = lines[i].flags;
+-			P_TranslateLineDef(&lines[i], &mld);
+-			lines[i].ClearIds();
+-			lines[i].SetMainId(tag);
++			P_TranslateLineDef(&lines[i], &mld, false);
+ 			lines[i].flags = (lines[i].flags & (ML_MONSTERSCANACTIVATE | ML_REPEAT_SPECIAL | ML_SPAC_MASK | ML_FIRSTSIDEONLY)) |
+ 				(f & ~(ML_MONSTERSCANACTIVATE | ML_REPEAT_SPECIAL | ML_SPAC_MASK | ML_FIRSTSIDEONLY));
+ 
+@@ -4401,26 +4396,13 @@
+ 
+ //==========================================================================
+ //
+-// new for GZDoom: Changes a sector's tag
+-// (I only need this because MAP02 in RTC-3057 has some issues with the GL 
+-// renderer that I can't fix without the scripts. But loading a FS on top on
+-// ACS still works so I can hack around it with this.)
++//
+ //
+ //==========================================================================
+ 
+ void FParser::SF_ChangeTag()
+ {
+-	if (CheckArgs(2))
+-	{
+-		FSectorTagIterator it(t_argv[0].value.i);
+-		int secnum;
+-		while ((secnum = it.Next()) >= 0)
+-		{
+-			sectors[secnum].ClearTags();
+-			sectors[secnum].SetMainTag(t_argv[1].value.i);
+-		}
+-		sector_t::HashTags();
+-	}
++	// Development garbage!
+ }
+ 
+ 
+
+===============================================================================================================
+Git hash: b921157f57783003a82842d689c099029320bcc1
+Mercurial hash: d4c5868bb639d23dd2cbcf27368d1795da02b753
+- uncouple sector tag storage from the sector data to allow multiple tags per sector.
+
+Tags are now handled by a tag manager class which stores sector/tag pairs. This way multiple entries can be added per sector.
+Since UDMF does not have any arrays the additional tags are stored as a space separated string as 'MoreIDs'.
+
+Reason for documentation: Zandronum doesn't have, or use, "src/fragglescript/t_func.cpp".
+===============================================================================================================
+
+--- src/fragglescript/t_func.cpp
++++ src/fragglescript/t_func.cpp
+@@ -1165,7 +1165,7 @@
+ 	}
+ 
+ 	t_return.type = svt_int;
+-	t_return.value.i = mo ? mo->Sector->GetMainTag() : 0; // nullptr check
++	t_return.value.i = mo ? tagManager.GetFirstSectorTag(mo->Sector) : 0; // nullptr check
+ }
+ 
+ //==========================================================================
+@@ -4312,7 +4312,7 @@
+ 
+ 		while ((mo=it.Next()))
+ 		{
+-			if (mo->flags3&MF3_ISMONSTER && mo->Sector->HasTag(tag)) P_DamageMobj(mo, NULL, NULL, 1000000, NAME_Massacre);
++			if (mo->flags3&MF3_ISMONSTER && tagManager.SectorHasTag(mo->Sector, tag)) P_DamageMobj(mo, NULL, NULL, 1000000, NAME_Massacre);
+ 		}
+ 	}
+ }
+
+===============================================================================================================
+Git hash: db61c1cb57581876d31bc9dcf01c882767480237
+Mercurial hash: 6dc321db9167dcaaf84e0eeba6a25a1f245217dd
+- allow multiple line IDs as well using the same method as for sector tags.
+
+Reason for documentation: Zandronum doesn't have, or use, "src/fragglescript/t_func.cpp".
+===============================================================================================================
+
+--- src/fragglescript/t_func.cpp
++++ src/fragglescript/t_func.cpp
+@@ -2235,7 +2235,7 @@
+ 		maplinedef_t mld;
+ 		mld.special=intvalue(t_argv[0]);
+ 		mld.tag=t_argc > 1 ? intvalue(t_argv[1]) : 0;
+-		P_TranslateLineDef(&line, &mld, false);
++		P_TranslateLineDef(&line, &mld);
+ 		P_ExecuteSpecial(line.special, NULL, Script->trigger, false, 
+ 			line.args[0],line.args[1],line.args[2],line.args[3],line.args[4]); 
+ 	}
+@@ -4385,7 +4385,7 @@
+ 			mld.tag = tag;
+ 			mld.flags = 0;
+ 			int f = lines[i].flags;
+-			P_TranslateLineDef(&lines[i], &mld, false);
++			P_TranslateLineDef(&lines[i], &mld);
+ 			lines[i].flags = (lines[i].flags & (ML_MONSTERSCANACTIVATE | ML_REPEAT_SPECIAL | ML_SPAC_MASK | ML_FIRSTSIDEONLY)) |
+ 				(f & ~(ML_MONSTERSCANACTIVATE | ML_REPEAT_SPECIAL | ML_SPAC_MASK | ML_FIRSTSIDEONLY));
+ 
+
+===============================================================================================================
+Git hash: c64d906273cea65f6412b561a658ce3f4f008c16
+Mercurial hash: b8cb2494747b9fd08ac011bb8ad89e5091014673
+Fixed an old regression in which the ThingCountSector and ThingCountNameSector ACS functions always returned zero if the tag argument was zero.
+
+Reason for documentation: "src/playsim/p_acs.cpp" doesn't exist in Zandronum yet, so the nodes were manually
+pasted into "src/p_acs.cpp".
+===============================================================================================================
+
+--- src/playsim/p_acs.cpp
++++ src/playsim/p_acs.cpp
+@@ -3672,7 +3672,8 @@
+ 			if (actor->health > 0 &&
+ 				(kind == NULL || actor->IsA (kind)))
+ 			{
+-				if (tag == -1 || Level->SectorHasTag(actor->Sector, tag))
++				// Zero-tagged sectors must be handled differently, as they have no actual tags.
++				if (tag == -1 || (tag == 0 && !Level->SectorHasTags(actor->Sector)) || Level->SectorHasTag(actor->Sector, tag))
+ 				{
+ 					// Don't count items in somebody's inventory
+ 					if (actor->IsMapActor())
+@@ -3691,7 +3692,8 @@
+ 			if (actor->health > 0 &&
+ 				(kind == NULL || actor->IsA (kind)))
+ 			{
+-				if (tag == -1 || Level->SectorHasTag(actor->Sector, tag))
++				// Zero-tagged sectors must be handled differently, as they have no actual tags.
++				if (tag == -1 || (tag == 0 && !Level->SectorHasTags(actor->Sector)) || Level->SectorHasTag(actor->Sector, tag))
+ 				{
+ 					// Don't count items in somebody's inventory
+ 					if (actor->IsMapActor())
+
+===============================================================================================================
+Git hash: f16c09badb03ff7f101fe95475e6086bfb316f50
+Mercurial hash: 41fe9f33727c8c030b40ccde1e5c0f6fd29626d6
+Make the build work with fluidsynth 2.x.
+
+Reason for documentation: "src/sound/mididevices/music_fluidsynth_mididevice.cpp" doesn't exist in Zandronum
+yet, so the node was manually pasted into "src/sound/music_fluidsynth_mididevice.cpp".
+===============================================================================================================
+
+--- src/sound/mididevices/music_fluidsynth_mididevice.cpp
++++ src/sound/mididevices/music_fluidsynth_mididevice.cpp
+@@ -148,8 +148,11 @@
+ #define FLUID_CHORUS_DEFAULT_LEVEL 2.0f
+ #define FLUID_CHORUS_DEFAULT_SPEED 0.3f
+ #define FLUID_CHORUS_DEFAULT_DEPTH 8.0f
++
++#endif
++
++#ifndef FLUID_CHORUS_DEFAULT_TYPE
+ #define FLUID_CHORUS_DEFAULT_TYPE FLUID_CHORUS_MOD_SINE
+-
+ #endif
+ 
+ // TYPES -------------------------------------------------------------------
+
+===============================================================================================================
+Git hash: 0036f7fadea94459a58d8ad3401341d5a888f151
+Mercurial hash: 8cd33e572948c885cf77288945723a664cca0d6d
+- fixed wrong gdtoa definitions for Apple ARM64
+
+https://forum.zdoom.org/viewtopic.php?t=71303
+
+Reason for documentation: "libraries/gdtoa/gdtoa.h" and "libraries/gdtoa/gdtoaimp.h" don't exist in Zandronum
+yet, so the nodes were manually pasted into "gdtoa/gdtoa.h" and "gdtoa/gdtoaimp.h" respectively.
+===============================================================================================================
+
+--- libraries/gdtoa/gdtoa.h
++++ libraries/gdtoa/gdtoa.h
+@@ -48,20 +48,15 @@
+  * compiling to deal with, which means we can't run the generation
+  * program on the target.
+  */
+-#if defined(__x86_64__)
++#if defined(__x86_64__) || defined(__arm64__)
+ #define IEEE_8087
+ #define Arith_Kind_ASL 1
+ #define Long int
+ #define Intcast (int)(long)
+ #define Double_Align
+ #define X64_bit_pointers
+-#elif defined(__i386__)
+-#define IEEE_8087
+-#define Arith_Kind_ASL 1
+ #else
+-#define IEEE_MC68k
+-#define Arith_Kind_ASL 2
+-#define Double_Align
++#error Unsupported architecture
+ #endif
+ #else
+ #include "arith.h"
+
+--- libraries/gdtoa/gdtoaimp.h
++++ libraries/gdtoa/gdtoaimp.h
+@@ -202,7 +202,7 @@
+  * all ia32 compilers had phased out extended precision.
+  */
+ #elif defined(__APPLE__)
+-#if defined(__x86_64__) || defined(__i386__)
++#if defined(__x86_64__) || defined(__arm64__)
+ #define f_QNAN 0xffc00000
+ #define d_QNAN0 0x0
+ #define d_QNAN1 0xfff80000
+@@ -216,18 +216,7 @@
+ #define ldus_QNAN3 0xc000
+ #define ldus_QNAN4 0xffff
+ #else
+-#define f_QNAN 0xffc00000
+-#define d_QNAN0 0xfff80000
+-#define d_QNAN1 0x0
+-#define ld_QNAN0 0xfff80000
+-#define ld_QNAN1 0x0
+-#define ld_QNAN2 0x0
+-#define ld_QNAN3 0x0
+-#define ldus_QNAN0 0xfff8
+-#define ldus_QNAN1 0x0
+-#define ldus_QNAN2 0x0
+-#define ldus_QNAN3 0x0
+-#define ldus_QNAN4 0x0
++#error Unsupported architecture
+ #endif
+ #else
+ #include "gd_qnan.h"
+
+===============================================================================================================
+Git hash: 407983749aebce737228f58a6f8cecc108ca43ab
+Mercurial hash: 855d6dbfdb0b67fe7da32a8913a69c489ecf81d0
+Added a master volume setting.
+
+Reason for documentation: "src/sound/musicformats/music_midistream.cpp" doesn't exist in Zandronum yet, so the
+node was manually pasted into "src/sound/music_midistream.cpp" instead.
+===============================================================================================================
+
+--- src/sound/musicformats/music_midistream.cpp
++++ src/sound/musicformats/music_midistream.cpp
+@@ -546,7 +546,7 @@
+ {
+ 	if (MIDI != NULL && MIDI->FakeVolume())
+ 	{
+-		float realvolume = clamp<float>(snd_musicvolume * relative_volume, 0.f, 1.f);
++		float realvolume = clamp<float>(snd_musicvolume * relative_volume * snd_mastervolume, 0.f, 1.f);
+ 		Volume = clamp<uint32_t>((uint32_t)(realvolume * 65535.f), 0, 65535);
+ 	}
+ 	else
+
+===============================================================================================================
+Git hash: 160120bbd34e0b90c51f9fd1e61a9dcd500955d1
+Mercurial hash: c5c10e6f4e3b9cad1bf6651fa1694cfa346b0bdf
+Fix runaway counter not being incremented on BUSY scripts.
+Fixes the acsprofile CCMD not properly reporting the script's stats.
+
+Reason for documentation: "src/playsim/p_acs.cpp" doesn't exist in Zandronum yet, so the node was manually
+pasted into "src/p_acs.cpp".
+===============================================================================================================
+
+--- src/playsim/p_acs.cpp
++++ src/playsim/p_acs.cpp
+@@ -7037,7 +7037,7 @@
+ 
+ 	while (state == SCRIPT_Running)
+ 	{
+-		if ( ptr && !(ptr->Flags & SCRIPTF_Busy) && (++runaway > 2000000) )
++		if ( (++runaway > 2000000) && ptr && !(ptr->Flags & SCRIPTF_Busy) )
+ 		{
+ 			Printf ("Runaway %s terminated\n", ScriptPresentation(script).GetChars());
+ 			state = SCRIPT_PleaseRemove;

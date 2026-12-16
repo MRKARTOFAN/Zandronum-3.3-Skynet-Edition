@@ -1,0 +1,569 @@
+// -2 = VERYPOOR
+// -1 = POOR
+// 0 = LOW
+// 1 = MEDIUM
+// 2 = HIGH
+// 3 = EXCELLENT
+// 4 = SUPREME
+// 5 = GODLIKE
+// 6 = PERFECT
+
+// HUMANS ----------------------------------------------------------------------
+
+{
+	name = "Deimos"
+	accuracy = 1
+	intellect = 2
+	evade = 1
+	anticipation = 2
+	reactiontime = 1
+	perception = 1
+	favoriteweapon = "supershotgun"
+	color = "5F BF C0"
+	gender = "male"
+	class = "cleric"
+	railcolor = white
+	chatfrequency = 33
+	revealed = true
+	script = "humanbot"
+}
+
+{
+	name = "Aldebaran"
+	accuracy = 1
+	intellect = 2
+	evade = 2
+	anticipation = 1
+	reactiontime = 1
+	perception = 1
+	favoriteweapon = "rocketlauncher"
+	color = "FF 60 00"
+	gender = "male"
+	skin = "phobos"
+	class = "cleric"
+	railcolor = orange
+	chatfrequency = 33
+	revealed = true
+	script = "humanbot"
+}
+
+{
+	name = "Procyon"
+	accuracy = 1
+	intellect = 2
+	evade = 2
+	anticipation = 3
+	reactiontime = 1
+	perception = 1
+	favoriteweapon = "minigun"
+	color = "9F 6F 3F"
+	gender = "male"
+	skin = "procyon"
+	class = "cleric"
+	railcolor = red
+	chatfrequency = 33
+	revealed = true
+	script = "humanbot"
+}
+
+{
+	name = "Sirius"
+	accuracy = 1
+	intellect = 3
+	evade = 3
+	anticipation = 3
+	reactiontime = 1
+	perception = 1
+	favoriteweapon = "rocketlauncher"
+	color = "90 90 FF"
+	gender = "male"
+	skin = "Base II"
+	class = "cleric"
+	railcolor = red
+	chatfrequency = 33
+	revealed = true
+	script = "humanbot"
+}
+
+{
+	name = "Rigel"
+	accuracy = 1
+	intellect = 3
+	evade = 2
+	anticipation = 3
+	reactiontime = 1
+	perception = 2
+	favoriteweapon = "rocketlauncher"
+	color = "00 00 FF"
+	gender = "male"
+	skin = "Base II"
+	class = "cleric"
+	railcolor = red
+	chatfrequency = 33
+	revealed = true
+	script = "humanbot"
+}
+
+{
+	name = "Seenas"
+	accuracy = 1
+	intellect = 2
+	evade = 1
+	anticipation = 2
+	reactiontime = 1
+	perception = 1
+	favoriteweapon = "rocketlauncher"
+	color = "B0 AF 4F"
+	gender = "male"
+	skin = "seenas"
+	class = "cleric"
+	railcolor = red
+	chatfrequency = 50
+	revealed = true
+	script = "humanbot"
+}
+
+{
+	name = "Synas"
+	accuracy = 2
+	intellect = 3
+	evade = 3
+	anticipation = 3
+	reactiontime = 2
+	perception = 2
+	favoriteweapon = "grenadelauncher"
+	color = "8F 00 00"
+	gender = "male"
+	skin = "synas"
+	class = "fighter"
+	railcolor = red
+	chatfrequency = 33
+	revealed = true
+	script = "humanbot"
+}
+
+{
+	name = "Cygnus"
+	accuracy = 4
+	intellect = 4
+	evade = 4
+	anticipation = 4
+	reactiontime = -1
+	perception = -1
+	favoriteweapon = "supershotgun"
+	color = "C0 BF 6F"
+	gender = "male"
+	skin = "cynus"
+	class = "fighter"
+	railcolor = silver
+	chatfrequency = 15
+	revealed = true
+	script = "humanbot"
+}
+
+// ROBOTS ----------------------------------------------------------------------
+
+{
+	name = "Alphus"
+	accuracy = 2
+	intellect = 3
+	evade = 3
+	anticipation = 1
+	reactiontime = -2
+	perception = -2
+	favoriteweapon = "supershotgun"
+	color = "C0 BF 6F"
+	gender = "male"
+	skin = "gamma"
+	class = "fighter"
+	railcolor = silver
+	chatfrequency = 20
+	revealed = true
+	script = "dfultbot"
+}
+
+{
+	name = "Protos"
+	accuracy = 1
+	intellect = 1
+	evade = 1
+	anticipation = 1
+	reactiontime = 1
+	perception = 1
+	favoriteweapon = "supershotgun"
+	color = "00 00 00"
+	gender = "cyborg"
+	skin = "base"
+	class = "fighter"
+	railcolor = yellow
+	chatfrequency = 20
+	revealed = true
+	script = "dfultbot"
+}
+
+{
+	name = "Betus"
+	accuracy = 2
+	intellect = 3
+	evade = 3
+	anticipation = 1
+	reactiontime = -2
+	perception = -2
+	favoriteweapon = "supershotgun"
+	color = "C0 BF 6F"
+	gender = "male"
+	skin = "gamma"
+	class = "fighter"
+	railcolor = silver
+	chatfrequency = 20
+	revealed = true
+	script = "dfultbot"
+}
+
+{
+	name = "Scyon"
+	accuracy = 1
+	intellect = 1
+	evade = 1
+	anticipation = 1
+	reactiontime = 1
+	perception = 1
+	favoriteweapon = "rocketlauncher"
+	color = "00 00 00"
+	gender = "cyborg"
+	skin = "base"
+	class = "random"
+	railcolor = red
+	chatfrequency = 20
+	revealed = true
+	script = "dfultbot"
+}
+
+{
+	name = "Gamma"
+	accuracy = 2
+	intellect = 3
+	evade = 3
+	anticipation = 1
+	reactiontime = -2
+	perception = -2
+	favoriteweapon = "supershotgun"
+	color = "C0 BF 6F"
+	gender = "male"
+	skin = "gamma"
+	class = "fighter"
+	railcolor = silver
+	chatfrequency = 20
+	revealed = true
+	script = "dfultbot"
+}
+
+{
+	name = "Scythe"
+	accuracy = 1
+	intellect = 1
+	evade = 1
+	anticipation = 1
+	reactiontime = 1
+	perception = 1
+	favoriteweapon = "grenadelauncher"
+	color = "00 00 00"
+	gender = "female"
+	skin = "base"
+	class = "random"
+	railcolor = blue
+	chatfrequency = 20
+	revealed = true
+	script = "dfultbot"
+}
+
+{
+	name = "Electra"
+	accuracy = 1
+	intellect = 1
+	evade = 1
+	anticipation = 1
+	reactiontime = 1
+	perception = 1
+	favoriteweapon = "railgun"
+	color = "DF 00 DF"
+	gender = "female"
+	skin = "base"
+	class = "mage"
+	railcolor = purple
+	chatfrequency = 20
+	revealed = true
+	script = "dfultbot"
+}
+
+{
+	name = "Omicron"
+	accuracy = 1
+	intellect = 1
+	evade = 1
+	anticipation = 1
+	reactiontime = 1
+	perception = 1
+	favoriteweapon = "grenadelauncher"
+	color = "00 00 00"
+	gender = "female"
+	skin = "base"
+	class = "random"
+	railcolor = blue
+	chatfrequency = 20
+	revealed = true
+	script = "dfultbot"
+}
+
+{
+	name = "Cryon"
+	accuracy = 1
+	intellect = 1
+	evade = 1
+	anticipation = 1
+	reactiontime = 1
+	perception = 1
+	favoriteweapon = "railgun"
+	color = "00 00 00"
+	gender = "cyborg"
+	skin = "base"
+	class = "fighter"
+	railcolor = black
+	chatfrequency = 20
+	revealed = true
+	script = "dfultbot"
+}
+
+{
+	name = "Omega"
+	accuracy = 1
+	intellect = 1
+	evade = 1
+	anticipation = 1
+	reactiontime = 1
+	perception = 1
+	favoriteweapon = "railgun"
+	color = "00 00 00"
+	gender = "cyborg"
+	skin = "base"
+	class = "fighter"
+	railcolor = black
+	chatfrequency = 20
+	revealed = true
+	script = "dfultbot"
+}
+
+// INSECT BOSSES ---------------------------------------------------------------
+
+{
+	name = "Prey"
+	accuracy = 0
+	intellect = 1
+	evade = 4
+	anticipation = 0
+	reactiontime = 3
+	perception = 3
+	favoriteweapon = "railgun"
+	color = "00 5F 00"
+	gender = "cyborg"
+	skin = "base"
+	class = "mage"
+	railcolor = green
+	chatfrequency = 50
+	revealed = true
+	script = "dfultbot"
+}
+
+{
+	name = "Manek"
+	accuracy = 0
+	intellect = 4
+	evade = 3
+	anticipation = 1
+	reactiontime = 2
+	perception = 2
+	favoriteweapon = "railgun"
+	color = "5F 00 00"
+	gender = "cyborg"
+	skin = "base"
+	class = "mage"
+	railcolor = green
+	chatfrequency = 50
+	revealed = true
+	script = "dfultbot"
+}
+
+// DEMONS ----------------------------------------------------------------------
+
+{
+	name = "Torrent"
+	accuracy = 1
+	intellect = 1
+	evade = 1
+	anticipation = 1
+	reactiontime = 1
+	perception = 1
+	favoriteweapon = "railgun"
+	color = "00 00 00"
+	gender = "cyborg"
+	skin = "base"
+	class = "fighter"
+	railcolor = red
+	chatfrequency = 10
+	revealed = true
+	script = "dfultbot"
+}
+
+{
+	name = "Cataclysm"
+	accuracy = 1
+	intellect = 1
+	evade = 1
+	anticipation = 1
+	reactiontime = 1
+	perception = 1
+	favoriteweapon = "railgun"
+	color = "00 00 00"
+	gender = "cyborg"
+	skin = "base"
+	class = "fighter"
+	railcolor = red
+	chatfrequency = 10
+	revealed = true
+	script = "dfultbot"
+}
+
+{
+	name = "Vex"
+	accuracy = 1
+	intellect = 1
+	evade = 1
+	anticipation = 1
+	reactiontime = 1
+	perception = 1
+	favoriteweapon = "railgun"
+	color = "00 00 00"
+	gender = "cyborg"
+	skin = "base"
+	class = "fighter"
+	railcolor = red
+	chatfrequency = 10
+	revealed = true
+	script = "dfultbot"
+}
+
+{
+	name = "Obelisk"
+	accuracy = 1
+	intellect = 1
+	evade = 1
+	anticipation = 1
+	reactiontime = 1
+	perception = 1
+	favoriteweapon = "railgun"
+	color = "00 00 00"
+	gender = "cyborg"
+	skin = "base"
+	class = "fighter"
+	railcolor = red
+	chatfrequency = 10
+	revealed = true
+	script = "dfultbot"
+}
+
+{
+	name = "Daemos"
+	accuracy = 1
+	intellect = 1
+	evade = 1
+	anticipation = 1
+	reactiontime = 1
+	perception = 1
+	favoriteweapon = "supershotgun"
+	color = "5F BF C0"
+	gender = "male"
+	skin = "base"
+	class = "cleric"
+	railcolor = black
+	chatfrequency = 10
+	revealed = true
+	script = "dfultbot"
+}
+
+{
+	name = "Maabus"
+	accuracy = 1
+	intellect = 1
+	evade = 1
+	anticipation = 1
+	reactiontime = 1
+	perception = 1
+	favoriteweapon = "railgun"
+	color = "BF BF 00"
+	gender = "male"
+	skin = "base"
+	class = "random"
+	railcolor = gold
+	chatfrequency = 10
+	revealed = true
+	script = "dfultbot"
+}
+
+{
+	name = "Slyor"
+	accuracy = 1
+	intellect = 1
+	evade = 1
+	anticipation = 1
+	reactiontime = 1
+	perception = 1
+	favoriteweapon = "railgun"
+	color = "8F 8F 00"
+	gender = "male"
+	skin = "slyor"
+	class = "random"
+	railcolor = gold
+	chatfrequency = 10
+	revealed = true
+	script = "dfultbot"
+}
+
+// FINAL BOSSES ----------------------------------------------------------------
+
+{
+	name = "Orion"
+	accuracy = 4
+	intellect = 4
+	evade = 3
+	anticipation = 4
+	reactiontime = 2
+	perception = 2
+	favoriteweapon = "railgun"
+	color = "BF BF 00"
+	gender = "male"
+	skin = "orion"
+	class = "fighter"
+	railcolor = gold
+	chatfrequency = 33
+	revealed = true
+	script = "humanbot"
+}
+
+{
+	name = "Ultimus"
+	accuracy = 6
+	intellect = 6
+	evade = 6
+	anticipation = 6
+	reactiontime = 6
+	perception = 6
+	favoriteweapon = "railgun"
+	color = "C0 8F 60"
+	gender = "cyborg"
+	skin = "ultimus"
+	class = "fighter"
+	railcolor = black
+	chatfrequency = 25
+	revealed = true
+	script = "dfultbot"
+}
