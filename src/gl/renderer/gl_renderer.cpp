@@ -89,6 +89,7 @@ FGLRenderer::FGLRenderer(OpenGLFrameBuffer *fb)
 	mMirrorCount = 0;
 	mPlaneMirrorCount = 0;
 	mLightCount = 0;
+	mStereoSupported = mStereoView = mLeftEye = false;
 	mAngles = FRotator(0,0,0);
 	mViewVector = FVector2(0,0);
 	mCameraPos = FVector3(0,0,0);
@@ -106,6 +107,16 @@ void FGLRenderer::Initialize()
 	gllight = FTexture::CreateTexture(Wads.GetNumForFullName("glstuff/gllight.png"), FTexture::TEX_MiscPatch);
 
 	mVBO = new FFlatVertexBuffer;
+	gl_Batch.CreateBuffers();
+
+	// [BB] Check if stereo rendering is supported.
+	// This is done only once because such queries can force the driver to wait for its worker thread.
+	GLboolean supportsStereo = false;
+	GLboolean supportsBuffered = false;
+	glGetBooleanv(GL_STEREO, &supportsStereo);
+	glGetBooleanv(GL_DOUBLEBUFFER, &supportsBuffered);
+	mStereoSupported = supportsStereo && supportsBuffered;
+
 	mFBID = 0;
 	SetupLevel();
 	mShaderManager = new FShaderManager;
@@ -120,6 +131,7 @@ FGLRenderer::~FGLRenderer()
 	//if (mThreadManager != NULL) delete mThreadManager;
 	if (mShaderManager != NULL) delete mShaderManager;
 	if (mVBO != NULL) delete mVBO;
+	gl_Batch.DeleteBuffers();
 	if (glpart2) delete glpart2;
 	if (glpart) delete glpart;
 	if (mirrortexture) delete mirrortexture;

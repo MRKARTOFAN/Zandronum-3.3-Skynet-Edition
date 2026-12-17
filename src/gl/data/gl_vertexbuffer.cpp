@@ -291,6 +291,7 @@ void FFlatVertexBuffer::UnmapVBO()
 {
 	if (map != NULL)
 	{
+		glBindBuffer(GL_ARRAY_BUFFER, vbo_id);
 		glUnmapBuffer(GL_ARRAY_BUFFER);
 		map = NULL;
 	}

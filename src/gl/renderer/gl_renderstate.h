@@ -3,6 +3,7 @@
 
 #include <string.h>
 #include "c_cvars.h"
+#include "gl/renderer/gl_batch.h"
 
 EXTERN_CVAR(Bool, gl_direct_state_change)
 
@@ -125,7 +126,23 @@ class FRenderState
 	PalEntry ffFogColor;
 	float ffFogDensity;
 
+	// Everything that ApplyShader passes to the shader as a uniform or uses to select the shader.
+	struct FBatchKey
+	{
+		int SpecialEffect, EffectState, ColormapState, TextureMode, FogSet;
+		bool TextureEnabled, GlowEnabled;
+		float WarpTime;
+		PalEntry FogColor;
+		int CameraPos;
+		float GlowTop[4], GlowBottom[4];
+		float DynLight[3];
+	};
+
+	FBatchKey mBatchKey;
+	bool mBatchKeyValid;
+
 	bool ApplyShader();
+	bool ApplyBatched();
 
 public:
 	FRenderState()
@@ -137,6 +154,11 @@ public:
 
 	int SetupShader(bool cameratexture, int &shaderindex, int &cm, float warptime);
 	void Apply(bool forcenoshader = false);
+
+	void InvalidateBatchState()
+	{
+		mBatchKeyValid = false;
+	}
 
 	void SetTextureMode(int mode)
 	{
@@ -223,6 +245,7 @@ public:
 
 	void BlendFunc(int src, int dst)
 	{
+		if (gl_Batch.BlendFunc(src, dst)) return;
 		if (!gl_direct_state_change)
 		{
 			mSrcBlend = src;
@@ -236,6 +259,7 @@ public:
 
 	void AlphaFunc(int func, float thresh)
 	{
+		if (gl_Batch.AlphaFunc(func, thresh)) return;
 		if (!gl_direct_state_change)
 		{
 			mAlphaFunc = func;
@@ -249,6 +273,7 @@ public:
 
 	void EnableAlphaTest(bool on)
 	{
+		if (gl_Batch.EnableAlphaTest(on)) return;
 		if (!gl_direct_state_change)
 		{
 			mAlphaTest = on;
@@ -262,6 +287,7 @@ public:
 
 	void BlendEquation(int eq)
 	{
+		if (gl_Batch.BlendEquation(eq)) return;
 		if (!gl_direct_state_change)
 		{
 			mBlendEquation = eq;

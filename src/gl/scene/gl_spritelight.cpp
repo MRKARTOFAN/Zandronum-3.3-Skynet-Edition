@@ -162,10 +162,10 @@ static int gl_SetSpriteLight(AActor *self, fixed_t x, fixed_t y, fixed_t z, subs
 		r *= ThingColor.r/255.f;
 		g *= ThingColor.g/255.f;
 		b *= ThingColor.b/255.f;
-		glColor4f(r, g, b, alpha);
+		gl_Batch.Color(r, g, b, alpha);
 		if (glset.lightmode == 8) 
 		{
-			glVertexAttrib1f(VATTR_LIGHTLEVEL, gl_CalcLightLevel(lightlevel, rellight, weapon) / 255.0f); // Korshun.
+			gl_Batch.LightLevel(gl_CalcLightLevel(lightlevel, rellight, weapon) / 255.0f); // Korshun.
 			gl_RenderState.SetDynLight(result[0], result[1], result[2]);
 		}
 		return lightlevel;
@@ -184,7 +184,7 @@ static int gl_SetSpriteLight(AActor *self, fixed_t x, fixed_t y, fixed_t z, subs
 		g *= ThingColor.g/255.f;
 		b *= ThingColor.b/255.f;
 
-		glColor4f(r, g, b, alpha);		
+		gl_Batch.Color(r, g, b, alpha);		
 
 		if (dlightlevel == 0) return 0;
 
@@ -286,7 +286,7 @@ int gl_SetSpriteLighting(FRenderStyle style, AActor *thing, int lightlevel, int 
 
 	if (style.BlendOp == STYLEOP_Shadow)
 	{
-		glColor4f(0.2f * ThingColor.r / 255.f, 0.2f * ThingColor.g / 255.f, 
+		gl_Batch.Color(0.2f * ThingColor.r / 255.f, 0.2f * ThingColor.g / 255.f, 
 					0.2f * ThingColor.b / 255.f, (alpha = 0.33f));
 	}
 	else

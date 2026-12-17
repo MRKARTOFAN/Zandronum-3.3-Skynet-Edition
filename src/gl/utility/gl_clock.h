@@ -59,6 +59,9 @@ typedef cycle_t glcycle_t;
 class glcycle_t
 {
 public:
+	// Reading the clock for each wall, flat and sprite isn't free, so only do it if somebody wants to know.
+	static bool active;
+
 	glcycle_t &operator= (const glcycle_t &o)
 	{
 		Counter = o.Counter;
@@ -72,6 +75,8 @@ public:
 	
 	__forceinline void Clock()
 	{
+		if (!active) return;
+
 		// Not using QueryPerformanceCounter directly, so we don't need
 		// to pull in the Windows headers for every single file that
 		// wants to do some profiling.
@@ -81,6 +86,8 @@ public:
 	
 	__forceinline void Unclock()
 	{
+		if (!active) return;
+
 		long long time = GetClockCycle();
 		Counter += time;
 	}
@@ -114,6 +121,7 @@ extern int rendered_lines,rendered_flats,rendered_sprites,rendered_decals,render
 extern int rendered_portals;
 
 extern int vertexcount, flatvertices, flatprimitives;
+extern int batch_primitives, batch_drawcalls;
 
 void ResetProfilingData();
 void CheckBench();

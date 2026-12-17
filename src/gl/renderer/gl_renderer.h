@@ -50,6 +50,9 @@ public:
 	int mMirrorCount;
 	int mPlaneMirrorCount;
 	int mLightCount;
+	bool mStereoSupported;
+	bool mStereoView;		// The current view is drawn once for each eye
+	bool mLeftEye;
 	float mCurrentFoV;
 	AActor *mViewActor;
 	FShaderManager *mShaderManager;

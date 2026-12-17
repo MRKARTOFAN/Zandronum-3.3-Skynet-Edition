@@ -39,6 +39,7 @@
 **---------------------------------------------------------------------------
 **
 */
+#include <algorithm>
 #include "gl/system/gl_system.h"
 #include "r_sky.h"
 #include "r_utility.h"
@@ -48,6 +49,7 @@
 #include "gl/system/gl_cvars.h"
 #include "gl/data/gl_data.h"
 #include "gl/scene/gl_drawinfo.h"
+#include "gl/scene/gl_spritegroup.h"
 #include "gl/scene/gl_portal.h"
 #include "gl/dynlights/gl_lightbuffer.h"
 #include "gl/renderer/gl_lightdata.h"
@@ -728,6 +730,44 @@ void GLDrawList::DoDraw(int pass, int i)
 
 //==========================================================================
 //
+// Collects the sprites of a sorted list so that the ones which don't overlap
+// each other can be grouped by texture.
+//
+//==========================================================================
+static TArray<int> PendingSprites;
+static FSpriteGrouper SpriteGrouper;
+
+void GLDrawList::DrawSortedItem(int i)
+{
+	// The order may only be changed if this reduces the number of draw calls.
+	if (gl_Batch.IsActive() && !GLRenderer->mStereoView && 
+		drawitems[i].rendertype == GLDIT_SPRITE && sprites[drawitems[i].index].modelframe == NULL)
+	{
+		PendingSprites.Push(drawitems[i].index);
+	}
+	else
+	{
+		DrawPendingSprites();
+		DoDraw(GLPASS_TRANSLUCENT, i);
+	}
+}
+
+void GLDrawList::DrawPendingSprites()
+{
+	if (PendingSprites.Size() == 0) return;
+
+	RenderSprite.Clock();
+	SpriteGrouper.Reorder(PendingSprites, sprites);
+	for (unsigned int i = 0; i < PendingSprites.Size(); i++)
+	{
+		sprites[PendingSprites[i]].Draw(GLPASS_TRANSLUCENT);
+	}
+	PendingSprites.Clear();
+	RenderSprite.Unclock();
+}
+
+//==========================================================================
+//
 //
 //
 //==========================================================================
@@ -739,13 +779,13 @@ void GLDrawList::DoDrawSorted(SortNode * head)
 		{
 			DoDrawSorted(head->left);
 		}
-		DoDraw(GLPASS_TRANSLUCENT, head->itemindex);
+		DrawSortedItem(head->itemindex);
 		if (head->equal)
 		{
 			SortNode * ehead=head->equal;
 			while (ehead)
 			{
-				DoDraw(GLPASS_TRANSLUCENT, ehead->itemindex);
+				DrawSortedItem(ehead->itemindex);
 				ehead=ehead->equal;
 			}
 		}
@@ -767,7 +807,10 @@ void GLDrawList::DrawSorted()
 		MakeSortList();
 		sorted=DoSort(SortNodes[SortNodeStart]);
 	}
+	gl_Batch.Begin();
 	DoDrawSorted(sorted);
+	DrawPendingSprites();
+	gl_Batch.End();
 }
 
 //==========================================================================
@@ -777,10 +820,14 @@ void GLDrawList::DrawSorted()
 //==========================================================================
 void GLDrawList::Draw(int pass)
 {
+	if (drawitems.Size()==0) return;
+
+	gl_Batch.Begin();
 	for(unsigned i=0;i<drawitems.Size();i++)
 	{
 		DoDraw(pass, i);
 	}
+	gl_Batch.End();
 }
 
 //==========================================================================
@@ -788,63 +835,69 @@ void GLDrawList::Draw(int pass)
 // Sorting the drawitems first by texture and then by light level.
 //
 //==========================================================================
-static GLDrawList * sortinfo;
-
-static int __cdecl dicmp (const void *a, const void *b)
+struct FDrawItemSortKey
 {
-	const GLDrawItem * di[2];
-	FMaterial * tx[2];
-	int lights[2];
-	int clamp[2];
-	//colormap_t cm[2];
-	di[0]=(const GLDrawItem *)a;
-	di[1]=(const GLDrawItem *)b;
+	FMaterial * tex;
+	int clampmode;		// clamping forces different textures.
+	int lightlevel;
+	int index;
 
-	for(int i=0;i<2;i++)
+	bool operator< (const FDrawItemSortKey &other) const
 	{
-		switch(di[i]->rendertype)
-		{
-		case GLDIT_FLAT:
-		{
-			GLFlat * f=&sortinfo->flats[di[i]->index];
-			tx[i]=f->gltexture;
-			lights[i]=f->lightlevel;
-			clamp[i] = 0;
-		}
-		break;
-
-		case GLDIT_WALL:
-		{
-			GLWall * w=&sortinfo->walls[di[i]->index];
-			tx[i]=w->gltexture;
-			lights[i]=w->lightlevel;
-			clamp[i] = w->flags & 3;
-		}
-		break;
-
-		case GLDIT_SPRITE:
-		{
-			GLSprite * s=&sortinfo->sprites[di[i]->index];
-			tx[i]=s->gltexture;
-			lights[i]=s->lightlevel;
-			clamp[i] = 4;
-		}
-		break;
-		case GLDIT_POLY: break;
-		}
+		if (tex != other.tex) return tex < other.tex;
+		if (clampmode != other.clampmode) return clampmode < other.clampmode;
+		if (lightlevel != other.lightlevel) return lightlevel < other.lightlevel;
+		return index < other.index;		// keep the order of everything else
 	}
-	if (tx[0]!=tx[1]) return tx[0]-tx[1];
-	if (clamp[0]!=clamp[1]) return clamp[0]-clamp[1];	// clamping forces different textures.
-	return lights[0]-lights[1];
-}
-
+};
 
 void GLDrawList::Sort()
 {
-	if (drawitems.Size()!=0 && gl_sort_textures)
+	static TArray<FDrawItemSortKey> keys;
+	static TArray<GLDrawItem> sorteditems;
+
+	if (drawitems.Size() > 1 && gl_sort_textures)
 	{
-		sortinfo=this;
-		qsort(&drawitems[0], drawitems.Size(), sizeof(drawitems[0]), dicmp);
+		// Get everything that's needed for sorting first. This is a lot faster
+		// than having to look it up for each comparison.
+		keys.Resize(drawitems.Size());
+		for (unsigned int i = 0; i < drawitems.Size(); i++)
+		{
+			FDrawItemSortKey &key = keys[i];
+			const int index = drawitems[i].index;
+
+			key.tex = NULL;
+			key.clampmode = key.lightlevel = 0;
+			key.index = i;
+			switch(drawitems[i].rendertype)
+			{
+			case GLDIT_FLAT:
+				key.tex = flats[index].gltexture;
+				key.lightlevel = flats[index].lightlevel;
+				break;
+
+			case GLDIT_WALL:
+				key.tex = walls[index].gltexture;
+				key.clampmode = walls[index].flags & 3;
+				key.lightlevel = walls[index].lightlevel;
+				break;
+
+			case GLDIT_SPRITE:
+				key.tex = sprites[index].gltexture;
+				key.clampmode = 4;
+				key.lightlevel = sprites[index].lightlevel;
+				break;
+			case GLDIT_POLY: break;
+			}
+		}
+		std::sort(&keys[0], &keys[0] + keys.Size());
+
+		sorteditems.Clear();
+		for (unsigned int i = 0; i < keys.Size(); i++)
+		{
+			sorteditems.Push(drawitems[keys[i].index]);
+		}
+		memcpy(&drawitems[0], &sorteditems[0], drawitems.Size() * sizeof(drawitems[0]));
 	}
 }
 

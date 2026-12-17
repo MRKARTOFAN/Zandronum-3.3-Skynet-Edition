@@ -20,6 +20,7 @@ struct GLDrawList;
 struct GLSkyInfo;
 struct FTexCoordInfo;
 struct FPortal;
+struct FPlaneTextureMatrix;
 
 
 enum WallTypes
@@ -271,9 +272,9 @@ public:
 	int dynlightindex;
 
 	bool SetupSubsectorLights(bool lightsapplied, subsector_t * sub);
-	void DrawSubsector(subsector_t * sub);
+	void DrawSubsector(subsector_t * sub, const FPlaneTextureMatrix *matrix = NULL);
 	void DrawSubsectorLights(subsector_t * sub, int pass);
-	void DrawSubsectors(int pass, bool istrans);
+	void DrawSubsectors(int pass, bool istrans, const FPlaneTextureMatrix *matrix = NULL);
 
 	void PutFlat(bool fog = false);
 	void Process(sector_t * model, int whichplane, bool notexture);
@@ -328,6 +329,7 @@ public:
 public:
 
 	void Draw(int pass);
+	bool UsesXYBillboard() const;
 	void PutSprite(bool translucent);
 	void Process(AActor* thing,sector_t * sector);
 	void ProcessParticle (particle_t *particle, sector_t *sector);//, int shade, int fakeside)

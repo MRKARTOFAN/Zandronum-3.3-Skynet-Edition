@@ -50,6 +50,7 @@
 #include "gl/system/gl_cvars.h"
 #include "gl/renderer/gl_renderer.h"
 #include "gl/textures/gl_material.h"
+#include "gl/renderer/gl_batch.h"
 
 
 extern TexFilter_s TexFilter[];
@@ -97,6 +98,7 @@ void FHardwareTexture::LoadImage(unsigned char * buffer,int w, int h, unsigned i
 
 	if (alphatexture) texformat=GL_ALPHA8;
 	else if (forcenocompression) texformat = GL_RGBA8;
+	gl_Batch.Flush();
 	if (glTexID==0) glGenTextures(1,&glTexID);
 	glBindTexture(GL_TEXTURE_2D, glTexID);
 	lastbound[texunit]=glTexID;
@@ -231,6 +233,7 @@ void FHardwareTexture::DeleteTexture(unsigned int texid)
 				lastbound[i] = 0;
 			}
 		}
+		gl_Batch.Flush();
 		glDeleteTextures(1, &texid);
 	}
 }
@@ -327,6 +330,7 @@ unsigned int FHardwareTexture::Bind(int texunit, int cm,int translation)
 	if (*pTexID!=0)
 	{
 		if (lastbound[texunit]==*pTexID) return *pTexID;
+		gl_Batch.Flush();
 		lastbound[texunit]=*pTexID;
 		if (texunit != 0) glActiveTexture(GL_TEXTURE0+texunit);
 		glBindTexture(GL_TEXTURE_2D, *pTexID);
@@ -341,6 +345,7 @@ void FHardwareTexture::Unbind(int texunit)
 {
 	if (lastbound[texunit] != 0)
 	{
+		gl_Batch.Flush();
 		if (texunit != 0) glActiveTexture(GL_TEXTURE0+texunit);
 		glBindTexture(GL_TEXTURE_2D, 0);
 		if (texunit != 0) glActiveTexture(GL_TEXTURE0);

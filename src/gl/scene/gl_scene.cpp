@@ -463,7 +463,9 @@ void FGLRenderer::RenderScene(int recursion)
 		// This creates a blank surface that only fills the nontransparent parts of the texture
 		gl_RenderState.SetTextureMode(TM_MASK);
 		gl_RenderState.EnableBrightmap(true);
+		gl_drawinfo->drawlists[GLDL_LIGHTBRIGHT].Sort();
 		gl_drawinfo->drawlists[GLDL_LIGHTBRIGHT].Draw(GLPASS_BASE_MASKED);
+		gl_drawinfo->drawlists[GLDL_LIGHTMASKED].Sort();
 		gl_drawinfo->drawlists[GLDL_LIGHTMASKED].Draw(GLPASS_BASE_MASKED);
 		gl_RenderState.EnableBrightmap(false);
 		gl_RenderState.SetTextureMode(TM_MODULATE);
@@ -477,7 +479,7 @@ void FGLRenderer::RenderScene(int recursion)
 			{
 				gl_RenderState.BlendFunc(GL_ONE, GL_ONE);
 				glDepthFunc(GL_EQUAL);
-				if (glset.lightmode == 8) glVertexAttrib1f(VATTR_LIGHTLEVEL, 1.0f); // Korshun.
+				if (glset.lightmode == 8) gl_Batch.LightLevel(1.0f); // Korshun.
 				for(int i=GLDL_FIRSTLIGHT; i<=GLDL_LASTLIGHT; i++)
 				{
 					gl_drawinfo->drawlists[i].Draw(GLPASS_LIGHT);
@@ -488,7 +490,7 @@ void FGLRenderer::RenderScene(int recursion)
 		}
 
 		// third pass: modulated texture
-		glColor3f(1.0f, 1.0f, 1.0f);
+		gl_Batch.Color(1.0f, 1.0f, 1.0f);
 		gl_RenderState.BlendFunc(GL_DST_COLOR, GL_ZERO);
 		gl_RenderState.EnableFog(false);
 		glDepthFunc(GL_LEQUAL);
@@ -498,9 +500,8 @@ void FGLRenderer::RenderScene(int recursion)
 			gl_drawinfo->drawlists[GLDL_LIGHT].Sort();
 			gl_drawinfo->drawlists[GLDL_LIGHT].Draw(GLPASS_TEXTURE);
 			gl_RenderState.EnableAlphaTest(true);
-			gl_drawinfo->drawlists[GLDL_LIGHTBRIGHT].Sort();
+			// These two have already been sorted above.
 			gl_drawinfo->drawlists[GLDL_LIGHTBRIGHT].Draw(GLPASS_TEXTURE);
-			gl_drawinfo->drawlists[GLDL_LIGHTMASKED].Sort();
 			gl_drawinfo->drawlists[GLDL_LIGHTMASKED].Draw(GLPASS_TEXTURE);
 		}
 
@@ -548,9 +549,7 @@ void FGLRenderer::RenderScene(int recursion)
 	// This will always be drawn like GLDL_PLAIN or GLDL_FOG, depending on the fog settings
 
 	// [BB] We may only do this when drawing the final eye.
-	GLint drawBuffer;
-	glGetIntegerv ( GL_DRAW_BUFFER, &drawBuffer );
-	if ( drawBuffer != GL_BACK_LEFT )
+	if ( !mLeftEye )
 	{
 		glDepthMask(false);							// don't write to Z-buffer!
 		gl_RenderState.EnableFog(true);
@@ -891,12 +890,7 @@ extern bool CLIENTDEMO_IsInFreeSpectateMode(); // [AK]
 
 sector_t * FGLRenderer::RenderViewpoint (AActor * camera, GL_IRECT * bounds, float fov, float ratio, float fovratio, bool mainview, bool toscreen)
 {       
-	// [BB] Check if stereo rendering is supported.
-	GLboolean supportsStereo = false;
-	GLboolean supportsBuffered = false;
-	glGetBooleanv(GL_STEREO, &supportsStereo);
-	glGetBooleanv(GL_DOUBLEBUFFER, &supportsBuffered);
-	const bool renderStereo = (supportsStereo && supportsBuffered && toscreen);
+	const bool renderStereo = (mStereoSupported && toscreen);
 
 	sector_t * retval;
 	R_SetupFrame (camera);
@@ -952,6 +946,7 @@ sector_t * FGLRenderer::RenderViewpoint (AActor * camera, GL_IRECT * bounds, flo
 
 		// Left eye
 		glDrawBuffer(GL_BACK_LEFT);
+		mStereoView = mLeftEye = true;
 		SetProjection(fov, ratio, fovratio, -iod/2);	// switch to perspective mode and set up clipper
 		clipper.Clear();
 		clipper.SafeAddClipRangeRealAngles(viewangle+a1, viewangle-a1);
@@ -960,12 +955,14 @@ sector_t * FGLRenderer::RenderViewpoint (AActor * camera, GL_IRECT * bounds, flo
 		// Right eye
 		SetViewport(bounds);
 		glDrawBuffer(GL_BACK_RIGHT);
+		mLeftEye = false;
 		SetProjection(fov, ratio, fovratio, +iod/2);	// switch to perspective mode and set up clipper
 		clipper.Clear();
 		clipper.SafeAddClipRangeRealAngles(viewangle+a1, viewangle-a1);
 		ProcessScene(toscreen);
 
 		glDrawBuffer(GL_BACK);
+		mStereoView = false;
 	}
 
 	gl_frameCount++;	// This counter must be increased right before the interpolations are restored.

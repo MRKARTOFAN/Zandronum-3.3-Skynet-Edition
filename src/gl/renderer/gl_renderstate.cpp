@@ -82,6 +82,7 @@ void FRenderState::Reset()
 	mBlendEquation = GL_FUNC_ADD;
 	glBlendEquation = -1;
 	m2D = true;
+	mBatchKeyValid = false;
 }
 
 
@@ -262,13 +263,107 @@ bool FRenderState::ApplyShader()
 
 //==========================================================================
 //
+// Apply State while the render batch is active
+//
+// As long as nothing has changed the next primitive can be a part of the
+// current batch.
+//
+//==========================================================================
+
+bool FRenderState::ApplyBatched()
+{
+	// [BB/EP] Take care of gl_fogmode and ZADF_FORCE_VIDEO_DEFAULTS.
+	OVERRIDE_FOGMODE_IF_NECESSARY
+
+	const float LOG2E = 1.442692f;	// = 1/log(2)
+
+	int fogset = !mFogEnabled ? 0 : ((mFogColor & 0xffffff) == 0) ? gl_fogmode : -gl_fogmode;
+	PalEntry keyfogcolor = mFogColor;
+
+	// Having no fog is the same as having fog with a density of 0. Since the density is a vertex attribute
+	// this can be used to draw fullbright things together with the rest.
+	const bool nofog = fogset == 0 && gl_fogmode != 0 && mSpecialEffect == EFF_NONE && mColormapState < CM_FIRSTSPECIALCOLORMAP;
+	if (nofog)
+	{
+		if (mBatchKeyValid && mBatchKey.FogSet != 0)
+		{
+			fogset = mBatchKey.FogSet;
+			keyfogcolor = mBatchKey.FogColor;
+		}
+		else
+		{
+			fogset = gl_fogmode;
+			keyfogcolor = 0;
+		}
+	}
+
+	const bool changed = !mBatchKeyValid ||
+		mBatchKey.SpecialEffect != mSpecialEffect ||
+		mBatchKey.TextureEnabled != mTextureEnabled ||
+		mBatchKey.EffectState != mEffectState ||
+		mBatchKey.ColormapState != mColormapState ||
+		mBatchKey.TextureMode != mTextureMode ||
+		mBatchKey.WarpTime != mWarpTime ||
+		mBatchKey.FogSet != fogset ||
+		mBatchKey.FogColor != keyfogcolor ||
+		mBatchKey.CameraPos != mCameraPos.mLastChange ||
+		mBatchKey.GlowEnabled != mGlowEnabled ||
+		(mGlowEnabled && (memcmp(mBatchKey.GlowTop, mGlowTop.vec, sizeof(mBatchKey.GlowTop)) != 0 ||
+						  memcmp(mBatchKey.GlowBottom, mGlowBottom.vec, sizeof(mBatchKey.GlowBottom)) != 0)) ||
+		(glset.lightmode == 8 && memcmp(mBatchKey.DynLight, mDynLight, sizeof(mBatchKey.DynLight)) != 0);
+
+	// The light data is only valid for one single primitive.
+	if (changed || mLightEnabled)
+	{
+		gl_Batch.Flush();
+		mBatchKeyValid = false;
+
+		// Make ApplyShader set up the same fog as in the key.
+		const bool fogenabled = mFogEnabled;
+		const PalEntry fogcolor = mFogColor;
+		if (nofog)
+		{
+			mFogEnabled = true;
+			mFogColor = keyfogcolor;
+		}
+		const bool success = ApplyShader();
+		mFogEnabled = fogenabled;
+		mFogColor = fogcolor;
+
+		// If there's no usable shader this needs the fixed function pipeline.
+		if (!success) return false;
+
+		mBatchKey.SpecialEffect = mSpecialEffect;
+		mBatchKey.TextureEnabled = mTextureEnabled;
+		mBatchKey.EffectState = mEffectState;
+		mBatchKey.ColormapState = mColormapState;
+		mBatchKey.TextureMode = mTextureMode;
+		mBatchKey.WarpTime = mWarpTime;
+		mBatchKey.FogSet = fogset;
+		mBatchKey.FogColor = keyfogcolor;
+		mBatchKey.CameraPos = mCameraPos.mLastChange;
+		mBatchKey.GlowEnabled = mGlowEnabled;
+		memcpy(mBatchKey.GlowTop, mGlowTop.vec, sizeof(mBatchKey.GlowTop));
+		memcpy(mBatchKey.GlowBottom, mGlowBottom.vec, sizeof(mBatchKey.GlowBottom));
+		memcpy(mBatchKey.DynLight, mDynLight, sizeof(mBatchKey.DynLight));
+		mBatchKeyValid = !mLightEnabled;
+	}
+	if (nofog) gl_Batch.FogParams(1.f, 0.f, 0.f);
+	else gl_Batch.FogParams(mLightParms[0], mLightParms[1], mFogDensity * (-LOG2E / 64000.f));
+	return true;
+}
+
+//==========================================================================
+//
 // Apply State
 //
 //==========================================================================
 
 void FRenderState::Apply(bool forcenoshader)
 {
-	if (!gl_direct_state_change)
+	if (gl_Batch.IsActive() && !forcenoshader && ApplyBatched()) return;
+
+	if (!gl_direct_state_change && !gl_Batch.IsActive())
 	{
 		if (mSrcBlend != glSrcBlend || mDstBlend != glDstBlend)
 		{

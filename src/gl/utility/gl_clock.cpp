@@ -80,8 +80,25 @@ void gl_CalculateCPUSpeed ()
 }
 
 
+static int printstats;
+
+#ifndef __APPLE__
+bool glcycle_t::active;
+#endif
+
 void ResetProfilingData()
 {
+#ifndef __APPLE__
+	// This must not change while a frame is being rendered.
+	static const char *const users[] = { "rendertimes", "missingtextures", "sectorhacks" };
+	glcycle_t::active = !!printstats;
+	for (unsigned i = 0; i < countof(users) && !glcycle_t::active; i++)
+	{
+		FStat *stat = FStat::FindStat(users[i]);
+		glcycle_t::active = stat != NULL && stat->IsActive();
+	}
+#endif
+
 	All.Reset();
 	All.Clock();
 	Bsp.Reset();
@@ -97,6 +114,7 @@ void ResetProfilingData()
 	RenderSprite.Reset();
 	SetupSprite.Reset();
 
+	batch_primitives=batch_drawcalls=0;
 	flatvertices=flatprimitives=vertexcount=0;
 	render_texsplit=render_vertexsplit=rendered_lines=rendered_flats=rendered_sprites=rendered_decals=rendered_portals = 0;
 }
@@ -126,8 +144,10 @@ static void AppendRenderStats(FString &out)
 {
 	out.AppendFormat("Walls: %d (%d splits, %d t-splits, %d vertices)\n"
 		"Flats: %d (%d primitives, %d vertices)\n"
-		"Sprites: %d, Decals=%d, Portals: %d\n",
-		rendered_lines, render_vertexsplit, render_texsplit, vertexcount, rendered_flats, flatprimitives, flatvertices, rendered_sprites,rendered_decals, rendered_portals );
+		"Sprites: %d, Decals=%d, Portals: %d\n"
+		"Batching: %d primitives in %d draw calls\n",
+		rendered_lines, render_vertexsplit, render_texsplit, vertexcount, rendered_flats, flatprimitives, flatvertices, rendered_sprites,rendered_decals, rendered_portals,
+		batch_primitives, batch_drawcalls );
 }
 
 static void AppendLightStats(FString &out)
@@ -167,7 +187,6 @@ ADD_STAT(lightstats)
 void AppendMissingTextureStats(FString &out);
 
 
-static int printstats;
 static bool switchfps;
 static unsigned int waitstart;
 EXTERN_CVAR(Bool, vid_fps)

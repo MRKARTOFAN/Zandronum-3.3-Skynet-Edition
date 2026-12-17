@@ -249,40 +249,40 @@ void GLWall::RenderWall(int textured, float * color2, ADynamicLight * light)
 
 	// the rest of the code is identical for textured rendering and lights
 
-	glBegin(GL_TRIANGLE_FAN);
+	gl_Batch.BeginPrimitive(GL_TRIANGLE_FAN);
 
 	// lower left corner
-	if (glowing) glVertexAttrib2f(VATTR_GLOWDISTANCE, zceil[0] - zbottom[0], zbottom[0] - zfloor[0]);
-	if (textured&1) glTexCoord2f(tcs[0].u,tcs[0].v);
-	glVertex3f(glseg.x1,zbottom[0],glseg.y1);
+	if (glowing) gl_Batch.GlowDistance(zceil[0] - zbottom[0], zbottom[0] - zfloor[0]);
+	if (textured&1) gl_Batch.TexCoord(tcs[0].u,tcs[0].v);
+	gl_Batch.Vertex(glseg.x1,zbottom[0],glseg.y1);
 
 	if (split && glseg.fracleft==0) SplitLeftEdge(tcs, glowing);
 
 	// upper left corner
-	if (glowing) glVertexAttrib2f(VATTR_GLOWDISTANCE, zceil[0] - ztop[0], ztop[0] - zfloor[0]);
-	if (textured&1) glTexCoord2f(tcs[1].u,tcs[1].v);
-	glVertex3f(glseg.x1,ztop[0],glseg.y1);
+	if (glowing) gl_Batch.GlowDistance(zceil[0] - ztop[0], ztop[0] - zfloor[0]);
+	if (textured&1) gl_Batch.TexCoord(tcs[1].u,tcs[1].v);
+	gl_Batch.Vertex(glseg.x1,ztop[0],glseg.y1);
 
 	if (split && !(flags & GLWF_NOSPLITUPPER)) SplitUpperEdge(tcs, glowing);
 
 	// color for right side
-	if (color2) glColor4fv(color2);
+	if (color2) gl_Batch.Color(color2[0], color2[1], color2[2], color2[3]);
 
 	// upper right corner
-	if (glowing) glVertexAttrib2f(VATTR_GLOWDISTANCE, zceil[1] - ztop[1], ztop[1] - zfloor[1]);
-	if (textured&1) glTexCoord2f(tcs[2].u,tcs[2].v);
-	glVertex3f(glseg.x2,ztop[1],glseg.y2);
+	if (glowing) gl_Batch.GlowDistance(zceil[1] - ztop[1], ztop[1] - zfloor[1]);
+	if (textured&1) gl_Batch.TexCoord(tcs[2].u,tcs[2].v);
+	gl_Batch.Vertex(glseg.x2,ztop[1],glseg.y2);
 
 	if (split && glseg.fracright==1) SplitRightEdge(tcs, glowing);
 
 	// lower right corner
-	if (glowing) glVertexAttrib2f(VATTR_GLOWDISTANCE, zceil[1] - zbottom[1], zbottom[1] - zfloor[1]);
-	if (textured&1) glTexCoord2f(tcs[3].u,tcs[3].v); 
-	glVertex3f(glseg.x2,zbottom[1],glseg.y2);
+	if (glowing) gl_Batch.GlowDistance(zceil[1] - zbottom[1], zbottom[1] - zfloor[1]);
+	if (textured&1) gl_Batch.TexCoord(tcs[3].u,tcs[3].v); 
+	gl_Batch.Vertex(glseg.x2,zbottom[1],glseg.y2);
 
 	if (split && !(flags & GLWF_NOSPLITLOWER)) SplitLowerEdge(tcs, glowing);
 
-	glEnd();
+	gl_Batch.EndPrimitive();
 
 	vertexcount+=4;
 
@@ -314,6 +314,8 @@ void GLWall::RenderFogBoundary()
 		}
 		else
 		{
+			FRenderBatchSuspender suspender;
+
 			// otherwise some approximation is needed. This won't look as good
 			// as the shader version but it's an acceptable compromise.
 			float fogdensity=gl_GetFogDensity(lightlevel, Colormap.FadeColor);
@@ -336,8 +338,8 @@ void GLWall::RenderFogBoundary()
 			gl_RenderState.EnableFog(false);
 			gl_RenderState.AlphaFunc(GL_GREATER,0);
 			glDepthFunc(GL_LEQUAL);
-			glColor4f(fc[0],fc[1],fc[2], fogd1);
-			if (glset.lightmode == 8) glVertexAttrib1f(VATTR_LIGHTLEVEL, 1.0); // Korshun.
+			gl_Batch.Color(fc[0],fc[1],fc[2], fogd1);
+			if (glset.lightmode == 8) gl_Batch.LightLevel(1.0); // Korshun.
 
 			flags &= ~GLWF_GLOW;
 			RenderWall(4,fc);
@@ -359,6 +361,9 @@ void GLWall::RenderFogBoundary()
 void GLWall::RenderMirrorSurface()
 {
 	if (GLRenderer->mirrortexture == NULL) return;
+
+	// This changes a lot of states which can't be handled by the batch.
+	FRenderBatchSuspender suspender;
 
 	// For the sphere map effect we need a normal of the mirror surface,
 	Vector v(glseg.y2-glseg.y1, 0 ,-glseg.x2+glseg.x1);
@@ -441,7 +446,8 @@ void GLWall::RenderTranslucentWall()
 	if (type!=RENDERWALL_M2SNF) gl_SetFog(lightlevel, extra, &Colormap, isadditive);
 	else gl_SetFog(255, 0, NULL, false);
 
-	RenderWall(5,NULL);
+	// Glow must be included here. Otherwise this would use the settings of the last wall which had it.
+	RenderWall(7,NULL);
 
 	// restore default settings
 	if (isadditive) gl_RenderState.BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -478,6 +484,7 @@ void GLWall::Draw(int pass)
 	{
 		if (pass != GLPASS_DECALS)
 		{
+			gl_Batch.Flush();
 			glEnable(GL_POLYGON_OFFSET_FILL);
 			glPolygonOffset(-1.0f, -128.0f);
 		}
@@ -529,10 +536,6 @@ void GLWall::Draw(int pass)
 
 	case GLPASS_LIGHT:
 	case GLPASS_LIGHT_ADDITIVE:
-		// black fog is diminishing light and should affect lights less than the rest!
-		if (!(flags&GLWF_FOGGY)) gl_SetFog((255+lightlevel)>>1, 0, NULL, false);
-		else gl_SetFog(lightlevel, 0, &Colormap, true);	
-
 		if (seg->sidedef == NULL)
 		{
 			node = NULL;
@@ -548,6 +551,12 @@ void GLWall::Draw(int pass)
 			node = sub->lighthead[pass==GLPASS_LIGHT_ADDITIVE];
 		}
 		else node = NULL;
+		if (node == NULL) break;
+
+		// black fog is diminishing light and should affect lights less than the rest!
+		if (!(flags&GLWF_FOGGY)) gl_SetFog((255+lightlevel)>>1, 0, NULL, false);
+		else gl_SetFog(lightlevel, 0, &Colormap, true);	
+
 		while (node)
 		{
 			if (!(node->lightsource->flags2&MF2_DORMANT))
@@ -592,6 +601,7 @@ void GLWall::Draw(int pass)
 	{
 		if (pass!=GLPASS_DECALS)
 		{
+			gl_Batch.Flush();
 			glDisable(GL_POLYGON_OFFSET_FILL);
 			glPolygonOffset(0, 0);
 		}

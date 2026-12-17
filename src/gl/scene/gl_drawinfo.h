@@ -135,6 +135,8 @@ public:
 	
 	void DoDraw(int pass, int index);
 	void DoDrawSorted(SortNode * node);
+	void DrawSortedItem(int index);
+	void DrawPendingSprites();
 	void DrawSorted();
 	void Draw(int pass);
 	

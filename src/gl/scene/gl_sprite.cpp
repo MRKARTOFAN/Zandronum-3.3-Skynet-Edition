@@ -108,6 +108,18 @@ CVAR(Bool, gl_nolayer, false, 0)
 
 //==========================================================================
 //
+// [BB] Checks if this sprite also gets rotated vertically.
+//
+//==========================================================================
+bool GLSprite::UsesXYBillboard() const
+{
+	return ( (particle && gl_billboard_particles) || (!(actor && actor->renderflags & RF_FORCEYBILLBOARD)
+	         //&& GLRenderer->mViewActor != NULL
+	         && (gl_billboard_mode == 1 || (actor && actor->renderflags & RF_FORCEXYBILLBOARD ))) );
+}
+
+//==========================================================================
+//
 // 
 //
 //==========================================================================
@@ -172,7 +184,7 @@ void GLSprite::Draw(int pass)
 			}
 
 			gl_RenderState.AlphaFunc(GL_GEQUAL,minalpha*gl_mask_sprite_threshold);
-			glColor4f(0.2f,0.2f,0.2f,fuzzalpha);
+			gl_Batch.Color(0.2f,0.2f,0.2f,fuzzalpha);
 			additivefog = true;
 		}
 		else if (RenderStyle.BlendOp == STYLEOP_Add && RenderStyle.DestAlpha == STYLEALPHA_One)
@@ -251,9 +263,7 @@ void GLSprite::Draw(int pass)
 	if (!modelframe)
 	{
 		// [BB] Billboard stuff
-		const bool drawWithXYBillboard = ( (particle && gl_billboard_particles) || (!(actor && actor->renderflags & RF_FORCEYBILLBOARD)
-		                                   //&& GLRenderer->mViewActor != NULL
-		                                   && (gl_billboard_mode == 1 || (actor && actor->renderflags & RF_FORCEXYBILLBOARD ))) );
+		const bool drawWithXYBillboard = UsesXYBillboard();
 		gl_RenderState.Apply();
 
 		Vector v1;
@@ -289,23 +299,23 @@ void GLSprite::Draw(int pass)
 			v4 = Vector(x2, z2, y2);
 		}
 
-		glBegin(GL_TRIANGLE_STRIP);
+		gl_Batch.BeginPrimitive(GL_TRIANGLE_STRIP);
 		if (gltexture)
 		{
-			glTexCoord2f(ul, vt); glVertex3fv(&v1[0]);
-			glTexCoord2f(ur, vt); glVertex3fv(&v2[0]);
-			glTexCoord2f(ul, vb); glVertex3fv(&v3[0]);
-			glTexCoord2f(ur, vb); glVertex3fv(&v4[0]);
+			gl_Batch.TexCoord(ul, vt); gl_Batch.Vertex(v1[0], v1[1], v1[2]);
+			gl_Batch.TexCoord(ur, vt); gl_Batch.Vertex(v2[0], v2[1], v2[2]);
+			gl_Batch.TexCoord(ul, vb); gl_Batch.Vertex(v3[0], v3[1], v3[2]);
+			gl_Batch.TexCoord(ur, vb); gl_Batch.Vertex(v4[0], v4[1], v4[2]);
 		}
 		else	// Particle
 		{
-			glVertex3fv(&v1[0]);
-			glVertex3fv(&v2[0]);
-			glVertex3fv(&v3[0]);
-			glVertex3fv(&v4[0]);
+			gl_Batch.Vertex(v1[0], v1[1], v1[2]);
+			gl_Batch.Vertex(v2[0], v2[1], v2[2]);
+			gl_Batch.Vertex(v3[0], v3[1], v3[2]);
+			gl_Batch.Vertex(v4[0], v4[1], v4[2]);
 		}
 
-		glEnd();
+		gl_Batch.EndPrimitive();
 
 		if (foglayer)
 		{
@@ -316,27 +326,28 @@ void GLSprite::Draw(int pass)
 			gl_RenderState.BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 			gl_RenderState.Apply();
 
-			glBegin(GL_TRIANGLE_STRIP);
+			gl_Batch.BeginPrimitive(GL_TRIANGLE_STRIP);
 			if (gltexture)
 			{
-				glTexCoord2f(ul, vt); glVertex3fv(&v1[0]);
-				glTexCoord2f(ur, vt); glVertex3fv(&v2[0]);
-				glTexCoord2f(ul, vb); glVertex3fv(&v3[0]);
-				glTexCoord2f(ur, vb); glVertex3fv(&v4[0]);
+				gl_Batch.TexCoord(ul, vt); gl_Batch.Vertex(v1[0], v1[1], v1[2]);
+				gl_Batch.TexCoord(ur, vt); gl_Batch.Vertex(v2[0], v2[1], v2[2]);
+				gl_Batch.TexCoord(ul, vb); gl_Batch.Vertex(v3[0], v3[1], v3[2]);
+				gl_Batch.TexCoord(ur, vb); gl_Batch.Vertex(v4[0], v4[1], v4[2]);
 			}
 			else	// Particle
 			{
-				glVertex3fv(&v1[0]);
-				glVertex3fv(&v2[0]);
-				glVertex3fv(&v3[0]);
-				glVertex3fv(&v4[0]);
+				gl_Batch.Vertex(v1[0], v1[1], v1[2]);
+				gl_Batch.Vertex(v2[0], v2[1], v2[2]);
+				gl_Batch.Vertex(v3[0], v3[1], v3[2]);
+				gl_Batch.Vertex(v4[0], v4[1], v4[2]);
 			}
-			glEnd();
+			gl_Batch.EndPrimitive();
 
 		}
 	}
 	else
 	{
+		FRenderBatchSuspender suspender;
 		gl_RenderModel(this, Colormap.colormap);
 	}
 

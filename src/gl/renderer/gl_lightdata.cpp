@@ -348,20 +348,20 @@ void gl_SetColor(int light, int rellight, const FColormap * cm, float alpha, Pal
 
 	if (glset.lightmode != 8)
 	{
-		glColor4f(r * ThingColor.r/255.0f, g * ThingColor.g/255.0f, b * ThingColor.b/255.0f, alpha);
+		gl_Batch.Color(r * ThingColor.r/255.0f, g * ThingColor.g/255.0f, b * ThingColor.b/255.0f, alpha);
 	}
 	else
 	{ 
-		glColor4f(r, g, b, alpha);
+		gl_Batch.Color(r, g, b, alpha);
 
 		if (gl_fixedcolormap)
 		{
-			glVertexAttrib1f(VATTR_LIGHTLEVEL, 1.0);
+			gl_Batch.LightLevel(1.0);
 		}
 		else
 		{
 			float lightlevel = gl_CalcLightLevel(light, rellight, weapon) / 255.0f;
-			glVertexAttrib1f(VATTR_LIGHTLEVEL, lightlevel); 
+			gl_Batch.LightLevel(lightlevel); 
 		}
 	}
 }
@@ -631,7 +631,7 @@ void gl_SetFog(int lightlevel, int rellight, const FColormap *cmap, bool isaddit
 
 		// Korshun: fullbright fog like in software renderer.
 		if (glset.lightmode == 8 && glset.brightfog && fogdensity != 0 && fogcolor != 0)
-			glVertexAttrib1f(VATTR_LIGHTLEVEL, 1.0);
+			gl_Batch.LightLevel(1.0);
 	}
 }
 

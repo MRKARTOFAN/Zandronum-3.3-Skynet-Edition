@@ -1,0 +1,64 @@
+#ifndef __GL_SPRITEGROUP_H
+#define __GL_SPRITEGROUP_H
+
+#include "tarray.h"
+
+class GLSprite;
+
+//==========================================================================
+//
+// FSpriteGrouper
+//
+// Translucent sprites have to be drawn from back to front, so two sprites
+// with the same texture are rarely drawn directly after each other and
+// nearly every sprite needs its own draw call.
+//
+// But this order only matters for sprites that overlap each other on the
+// screen. This class changes the order of a sorted list of sprites so that
+// the ones with the same texture come together, but it never swaps two of
+// them if they could overlap. Therefore the rendered image is the same.
+//
+//==========================================================================
+
+class FSpriteGrouper
+{
+	enum
+	{
+		// The view is split into cells by the direction as seen from the camera. As this is independent
+		// from the view angles and the projection it also works for everything that's mirrored.
+		COLUMNS = 512,		// 360 degrees
+		ROWS = 256,			// 180 degrees
+		HASH_SIZE = 256,
+		MAX_CELLS = 4096,	// If a sprite covers more cells it's treated as if it covers everything.
+		MIN_SPRITES = 8,	// Not worth it with less sprites
+	};
+
+	struct FCellRange
+	{
+		int column, numcolumns;
+		int row, numrows;
+	};
+
+	struct FGroup
+	{
+		const GLSprite *sprite;		// All sprites in here are compatible with this one
+		int firstitem, lastitem;
+		int hashnext;
+	};
+
+	TArray<FGroup> mGroups;
+	TArray<int> mNextItem;
+	TArray<int> mResult;
+	int mHash[HASH_SIZE];
+	int mCells[ROWS][COLUMNS];		// The last group with a sprite in this cell
+
+	static bool GetCells(const GLSprite *sprite, FCellRange &range);
+	static bool IsCompatible(const GLSprite *a, const GLSprite *b);
+	static unsigned int GetHash(const GLSprite *sprite);
+
+public:
+	// items are indices into sprites, the array will be reordered.
+	void Reorder(TArray<int> &items, const TArray<GLSprite> &sprites);
+};
+
+#endif

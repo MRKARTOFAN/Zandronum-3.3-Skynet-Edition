@@ -363,14 +363,14 @@ void GLWall::DrawDecal(DBaseDecal *decal)
 
 	if (loadAlpha)
 	{
-		glColor4f(red, green, blue, a);
+		gl_Batch.Color(red, green, blue, a);
 
 		if (glset.lightmode == 8)
 		{
 			if (gl_fixedcolormap)
-				glVertexAttrib1f(VATTR_LIGHTLEVEL, 1.0);
+				gl_Batch.LightLevel(1.0);
 			else
-				glVertexAttrib1f(VATTR_LIGHTLEVEL, gl_CalcLightLevel(light, rel, false) / 255.0);
+				gl_Batch.LightLevel(gl_CalcLightLevel(light, rel, false) / 255.0);
 		}
 	}
 	else
@@ -399,13 +399,13 @@ void GLWall::DrawDecal(DBaseDecal *decal)
 	else gl_RenderState.AlphaFunc(GL_GREATER, 0.f);
 
 	gl_RenderState.Apply();
-	glBegin(GL_TRIANGLE_FAN);
+	gl_Batch.BeginPrimitive(GL_TRIANGLE_FAN);
 	for(i=0;i<4;i++)
 	{
-		glTexCoord2f(dv[i].u,dv[i].v);
-		glVertex3f(dv[i].x,dv[i].z,dv[i].y);
+		gl_Batch.TexCoord(dv[i].u,dv[i].v);
+		gl_Batch.Vertex(dv[i].x,dv[i].z,dv[i].y);
 	}
-	glEnd();
+	gl_Batch.EndPrimitive();
 	rendered_decals++;
 	gl_RenderState.SetFog(fc,-1);
 	gl_RenderState.SetDynLight(0,0,0);

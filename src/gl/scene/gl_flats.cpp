@@ -71,7 +71,7 @@
 //
 //==========================================================================
 
-bool gl_SetPlaneTextureRotation(const GLSectorPlane * secplane, FMaterial * gltexture)
+static bool gl_NeedPlaneTextureMatrix(const GLSectorPlane * secplane, FMaterial * gltexture)
 {
 	// only manipulate the texture matrix if needed.
 	if (secplane->xoffs != 0 || secplane->yoffs != 0 ||
@@ -79,6 +79,15 @@ bool gl_SetPlaneTextureRotation(const GLSectorPlane * secplane, FMaterial * glte
 		secplane->angle != 0 || 
 		gltexture->TextureWidth(GLUSE_TEXTURE) != 64 ||
 		gltexture->TextureHeight(GLUSE_TEXTURE) != 64)
+	{
+		return true;
+	}
+	return false;
+}
+
+bool gl_SetPlaneTextureRotation(const GLSectorPlane * secplane, FMaterial * gltexture)
+{
+	if (gl_NeedPlaneTextureMatrix(secplane, gltexture))
 	{
 		float uoffs=FIXED2FLOAT(secplane->xoffs)/gltexture->TextureWidth(GLUSE_TEXTURE);
 		float voffs=FIXED2FLOAT(secplane->yoffs)/gltexture->TextureHeight(GLUSE_TEXTURE);
@@ -105,6 +114,50 @@ bool gl_SetPlaneTextureRotation(const GLSectorPlane * secplane, FMaterial * glte
 	return false;
 }
 
+//==========================================================================
+//
+// This does the same as gl_SetPlaneTextureRotation, but the coordinates are
+// transformed here so that planes with a different offset, scale or
+// rotation can be a part of the same batch.
+//
+//==========================================================================
+
+struct FPlaneTextureMatrix
+{
+	double uu, uv, u0;
+	double vu, vv, v0;
+
+	bool Set(const GLSectorPlane * secplane, FMaterial * gltexture)
+	{
+		if (!gl_NeedPlaneTextureMatrix(secplane, gltexture)) return false;
+
+		const double width = gltexture->TextureWidth(GLUSE_TEXTURE);
+		const double height = gltexture->TextureHeight(GLUSE_TEXTURE);
+		const double xscale1 = FIXED2FLOAT(secplane->xscale);
+		const double yscale1 = gltexture->tex->bHasCanvas ? -FIXED2FLOAT(secplane->yscale) : FIXED2FLOAT(secplane->yscale);
+		const double xscale2 = xscale1 * 64. / width;
+		const double yscale2 = yscale1 * 64. / height;
+		const double angle = -ANGLE_TO_FLOAT(secplane->angle) * (M_PI / 180.);
+		// Make sure that this is exact if there's no rotation.
+		const double c = secplane->angle == 0 ? 1. : cos(angle);
+		const double s = secplane->angle == 0 ? 0. : sin(angle);
+
+		uu = xscale2 * c;
+		uv = -xscale2 * s;
+		u0 = xscale1 * FIXED2FLOAT(secplane->xoffs) / width;
+		vu = yscale2 * s;
+		vv = yscale2 * c;
+		v0 = yscale1 * FIXED2FLOAT(secplane->yoffs) / height;
+		return true;
+	}
+
+	void Transform(float &u, float &v) const
+	{
+		const double iu = u, iv = v;
+		u = float(uu * iu + uv * iv + u0);
+		v = float(vu * iu + vv * iv + v0);
+	}
+};
 
 //==========================================================================
 //
@@ -121,6 +174,7 @@ void GLFlat::DrawSubsectorLights(subsector_t * sub, int pass)
 	seg_t *v;
 
 	FLightNode * node = sub->lighthead[pass==GLPASS_LIGHT_ADDITIVE];
+	if (node == NULL) return;
 	gl_RenderState.Apply();
 	while (node)
 	{
@@ -151,7 +205,7 @@ void GLFlat::DrawSubsectorLights(subsector_t * sub, int pass)
 		draw_dlightf++;
 
 		// Render the light
-		glBegin(GL_TRIANGLE_FAN);
+		gl_Batch.BeginPrimitive(GL_TRIANGLE_FAN);
 		for(k = 0, v = sub->firstline; k < sub->numlines; k++, v++)
 		{
 			vertex_t *vt = v->v1;
@@ -159,12 +213,12 @@ void GLFlat::DrawSubsectorLights(subsector_t * sub, int pass)
 
 			t1.Set(vt->fx, zc, vt->fy);
 			Vector nearToVert = t1 - nearPt;
-			glTexCoord2f( (nearToVert.Dot(right) * scale) + 0.5f, (nearToVert.Dot(up) * scale) + 0.5f);
+			gl_Batch.TexCoord( (nearToVert.Dot(right) * scale) + 0.5f, (nearToVert.Dot(up) * scale) + 0.5f);
 
-			glVertex3f(vt->fx, zc, vt->fy);
+			gl_Batch.Vertex(vt->fx, zc, vt->fy);
 		}
 
-		glEnd();
+		gl_Batch.EndPrimitive();
 		node = node->nextLight;
 	}
 }
@@ -236,18 +290,21 @@ bool GLFlat::SetupSubsectorLights(bool lightsapplied, subsector_t * sub)
 //
 //==========================================================================
 
-void GLFlat::DrawSubsector(subsector_t * sub)
+void GLFlat::DrawSubsector(subsector_t * sub, const FPlaneTextureMatrix *matrix)
 {
-	glBegin(GL_TRIANGLE_FAN);
+	gl_Batch.BeginPrimitive(GL_TRIANGLE_FAN);
 
 	for(unsigned int k=0; k<sub->numlines; k++)
 	{
 		vertex_t *vt = sub->firstline[k].v1;
-		glTexCoord2f(vt->fx/64.f, -vt->fy/64.f);
+		float u = vt->fx/64.f;
+		float v = -vt->fy/64.f;
+		if (matrix != NULL) matrix->Transform(u, v);
+		gl_Batch.TexCoord(u, v);
 		float zc = plane.plane.ZatPoint(vt->fx, vt->fy) + dz;
-		glVertex3f(vt->fx, zc, vt->fy);
+		gl_Batch.Vertex(vt->fx, zc, vt->fy);
 	}
-	glEnd();
+	gl_Batch.EndPrimitive();
 
 	flatvertices += sub->numlines;
 	flatprimitives++;
@@ -259,7 +316,7 @@ void GLFlat::DrawSubsector(subsector_t * sub)
 //
 //==========================================================================
 
-void GLFlat::DrawSubsectors(int pass, bool istrans)
+void GLFlat::DrawSubsectors(int pass, bool istrans, const FPlaneTextureMatrix *matrix)
 {
 	bool lightsapplied = false;
 
@@ -268,11 +325,12 @@ void GLFlat::DrawSubsectors(int pass, bool istrans)
 	{
 		// This represents a single subsector
 		if (pass == GLPASS_ALL) lightsapplied = SetupSubsectorLights(lightsapplied, sub);
-		DrawSubsector(sub);
+		DrawSubsector(sub, matrix);
 	}
 	else
 	{
-		if (vboindex >= 0)
+		// Copying the vertices into a batch is a lot faster than having one draw call per subsector.
+		if (vboindex >= 0 && !gl_Batch.IsActive())
 		{
 			//glColor3f( 1.f,.5f,.5f);
 			int index = vboindex;
@@ -300,7 +358,7 @@ void GLFlat::DrawSubsectors(int pass, bool istrans)
 				if (gl_drawinfo->ss_renderflags[sub-subsectors]&renderflags || istrans)
 				{
 					if (pass == GLPASS_ALL) lightsapplied = SetupSubsectorLights(lightsapplied, sub);
-					DrawSubsector(sub);
+					DrawSubsector(sub, matrix);
 				}
 			}
 		}
@@ -315,7 +373,7 @@ void GLFlat::DrawSubsectors(int pass, bool istrans)
 			while (node)
 			{
 				if (pass == GLPASS_ALL) lightsapplied = SetupSubsectorLights(lightsapplied, node->sub);
-				DrawSubsector(node->sub);
+				DrawSubsector(node->sub, matrix);
 				node = node->next;
 			}
 		}
@@ -359,6 +417,12 @@ void GLFlat::Draw(int pass)
 	case GLPASS_TEXTURE:
 	{
 		gltexture->Bind(Colormap.colormap);
+		FPlaneTextureMatrix matrix;
+		if (gl_Batch.IsActive())
+		{
+			DrawSubsectors(pass, false, matrix.Set(&plane, gltexture) ? &matrix : NULL);
+			break;
+		}
 		bool pushed = gl_SetPlaneTextureRotation(&plane, gltexture);
 		DrawSubsectors(pass, false);
 		if (pushed) 
@@ -423,8 +487,11 @@ void GLFlat::Draw(int pass)
 		{
 			if (foggy) gl_RenderState.EnableBrightmap(false);
 			gltexture->Bind(Colormap.colormap);
-			bool pushed = gl_SetPlaneTextureRotation(&plane, gltexture);
-			DrawSubsectors(pass, true);
+			FPlaneTextureMatrix matrix;
+			const bool batched = gl_Batch.IsActive();
+			const bool usematrix = batched && matrix.Set(&plane, gltexture);
+			bool pushed = !batched && gl_SetPlaneTextureRotation(&plane, gltexture);
+			DrawSubsectors(pass, true, usematrix ? &matrix : NULL);
 			gl_RenderState.EnableBrightmap(true);
 			if (pushed)
 			{
