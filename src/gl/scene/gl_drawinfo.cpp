@@ -591,27 +591,52 @@ int __cdecl CompareSprite(const void * a,const void * b)
 //
 //
 //==========================================================================
+// The same order as CompareSprites, but with the values looked up only once.
+// qsort was a merge sort so this has to be stable to give the same result.
+struct FSpriteSortKey
+{
+	int depth;
+	int index;
+	SortNode *node;
+};
+
+struct FSpriteSortFarFirst
+{
+	bool oldorder;	// COMPATF_SPRITESORT
+
+	bool operator()(const FSpriteSortKey &a, const FSpriteSortKey &b) const
+	{
+		if (a.depth != b.depth) return a.depth > b.depth;
+		return oldorder ? a.index < b.index : a.index > b.index;
+	}
+};
+
 SortNode * GLDrawList::SortSpriteList(SortNode * head)
 {
 	SortNode * n;
-	int count;
 	unsigned i;
 
-	static TArray<SortNode*> sortspritelist;
+	static TArray<FSpriteSortKey> sortspritelist;
 
 	SortNode * parent=head->parent;
 
 	sortspritelist.Clear();
-	for(count=0,n=head;n;n=n->next) sortspritelist.Push(n);
-	gd=this;
-	qsort(&sortspritelist[0],sortspritelist.Size(),sizeof(SortNode *),CompareSprite);
+	for(n=head;n;n=n->next)
+	{
+		const GLSprite *s = &sprites[drawitems[n->itemindex].index];
+		FSpriteSortKey key = { s->depth, s->index, n };
+		sortspritelist.Push(key);
+	}
+	FSpriteSortFarFirst order = { !!(i_compatflags & COMPATF_SPRITESORT) };
+	std::stable_sort(&sortspritelist[0], &sortspritelist[0] + sortspritelist.Size(), order);
 	for(i=0;i<sortspritelist.Size();i++)
 	{
-		sortspritelist[i]->next=NULL;
-		if (parent) parent->equal=sortspritelist[i];
-		parent=sortspritelist[i];
+		SortNode *node = sortspritelist[i].node;
+		node->next=NULL;
+		if (parent) parent->equal=node;
+		parent=node;
 	}
-	return sortspritelist[0];
+	return sortspritelist[0].node;
 }
 
 //==========================================================================

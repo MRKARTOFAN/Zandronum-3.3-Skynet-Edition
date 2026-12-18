@@ -44,6 +44,35 @@
 
 //==========================================================================
 //
+// atan2f and atanf from the C library took more time than everything else
+// in here. This approximation is off by less than 0.000002 radians, which is
+// far below the EPSILON that's added to the ranges in GetCells.
+//
+//==========================================================================
+
+static inline float FastAtan2(float y, float x)
+{
+	const float PI_F = 3.14159265f;
+	const float ax = fabsf(x), ay = fabsf(y);
+	const float mx = ax > ay ? ax : ay;
+	const float mn = ax > ay ? ay : ax;
+	if (mx == 0.f) return 0.f;
+	const float z = mn / mx;
+	const float z2 = z * z;
+	float a = z * (0.99997726f + z2 * (-0.33262347f + z2 * (0.19354346f + z2 * (-0.11643287f + z2 * (0.05265332f + z2 * (-0.01172120f))))));
+	if (ay > ax) a = PI_F * 0.5f - a;
+	if (x < 0.f) a = PI_F - a;
+	if (y < 0.f) a = -a;
+	return a;
+}
+
+static inline float FastAtan(float x)
+{
+	return FastAtan2(x, 1.f);
+}
+
+//==========================================================================
+//
 // Gets all cells that can be touched by this sprite. Returns false if it
 // has to be assumed that this can be all of them.
 //
@@ -74,8 +103,8 @@ bool FSpriteGrouper::GetCells(const GLSprite *sprite, FCellRange &range)
 		if (dist < radius * 1.5f + 1.f) return false;
 
 		const float size = asinf(radius / dist);
-		const float center = atanf(dz / dist);
-		angle = atan2f(dy, dx) - size;
+		const float center = FastAtan(dz / dist);
+		angle = FastAtan2(dy, dx) - size;
 		anglesize = size * 2;
 		bottom = center - size;
 		top = center + size;
@@ -96,8 +125,8 @@ bool FSpriteGrouper::GetCells(const GLSprite *sprite, FCellRange &range)
 
 		if (mindist < 1.f) return false;
 
-		angle = atan2f(dy1, dx1);
-		anglesize = atan2f(dy2, dx2) - angle;
+		angle = FastAtan2(dy1, dx1);
+		anglesize = FastAtan2(dy2, dx2) - angle;
 		if (anglesize > PI_F) anglesize -= 2 * PI_F;
 		else if (anglesize < -PI_F) anglesize += 2 * PI_F;
 		if (anglesize < 0)
@@ -105,8 +134,8 @@ bool FSpriteGrouper::GetCells(const GLSprite *sprite, FCellRange &range)
 			angle += anglesize;
 			anglesize = -anglesize;
 		}
-		top = atanf(ztop / (ztop > 0 ? mindist : maxdist));
-		bottom = atanf(zbottom / (zbottom < 0 ? mindist : maxdist));
+		top = FastAtan(ztop / (ztop > 0 ? mindist : maxdist));
+		bottom = FastAtan(zbottom / (zbottom < 0 ? mindist : maxdist));
 	}
 
 	// Make it a little larger so that rounding errors don't matter.

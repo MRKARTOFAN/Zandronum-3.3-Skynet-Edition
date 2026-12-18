@@ -4048,13 +4048,19 @@ void AActor::Tick ()
 			}
 		}
 
-		UnlinkFromWorld ();
-		flags |= MF_NOBLOCKMAP;
+		// Unlinking and relinking is expensive (sector lookup and touching sector list)
+		// and pointless for an actor that doesn't move, which is common for effects.
+		// GZDoom does the same.
+		if (velx != 0 || vely != 0 || velz != 0 || !(flags & MF_NOBLOCKMAP))
+		{
+			UnlinkFromWorld ();
+			flags |= MF_NOBLOCKMAP;
 
-		x += velx;
-		y += vely;
-		z += velz;
-		LinkToWorld ();
+			x += velx;
+			y += vely;
+			z += velz;
+			LinkToWorld ();
+		}
 	}
 	else
 	{
