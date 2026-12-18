@@ -164,7 +164,12 @@ void FSpriteGrouper::Reorder(TArray<int> &items, const TArray<GLSprite> &sprites
 	mGroups.Clear();
 	mNextItem.Resize(items.Size());
 	memset(mHash, -1, sizeof(mHash));
-	memset(mCells, -1, sizeof(mCells));
+	if (mCellBase > 0x40000000 - (int)items.Size() - 1)
+	{
+		// The first call or the values are about to overflow.
+		memset(mCells, 0, sizeof(mCells));
+		mCellBase = 1;
+	}
 
 	int everywhere = -1;	// The last group with a sprite that covers everything
 
@@ -186,7 +191,7 @@ void FSpriteGrouper::Reorder(TArray<int> &items, const TArray<GLSprite> &sprites
 			{
 				for (int x = 0; x < range.numcolumns; x++)
 				{
-					const int group = mCells[y][(range.column + x) & (COLUMNS - 1)];
+					const int group = mCells[y][(range.column + x) & (COLUMNS - 1)] - mCellBase;
 					if (group > behind) behind = group;
 				}
 			}
@@ -222,11 +227,14 @@ void FSpriteGrouper::Reorder(TArray<int> &items, const TArray<GLSprite> &sprites
 			{
 				for (int x = 0; x < range.numcolumns; x++)
 				{
-					mCells[y][(range.column + x) & (COLUMNS - 1)] = group;
+					mCells[y][(range.column + x) & (COLUMNS - 1)] = group + mCellBase;
 				}
 			}
 		}
 	}
+
+	// Everything in mCells is now below the base for the next call.
+	mCellBase += mGroups.Size();
 
 	mResult.Clear();
 	for (unsigned int i = 0; i < mGroups.Size(); i++)

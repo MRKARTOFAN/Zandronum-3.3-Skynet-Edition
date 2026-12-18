@@ -50,7 +50,12 @@ class FSpriteGrouper
 	TArray<int> mNextItem;
 	TArray<int> mResult;
 	int mHash[HASH_SIZE];
-	int mCells[ROWS][COLUMNS];		// The last group with a sprite in this cell
+
+	// The last group with a sprite in this cell, plus mCellBase. Anything below mCellBase
+	// is from an earlier call and means that the cell is empty. This avoids clearing 512 KB
+	// each time, which used to take longer than everything else in here.
+	int mCells[ROWS][COLUMNS];
+	int mCellBase;
 
 	static bool GetCells(const GLSprite *sprite, FCellRange &range);
 	static bool IsCompatible(const GLSprite *a, const GLSprite *b);
@@ -58,6 +63,7 @@ class FSpriteGrouper
 
 public:
 	// items are indices into sprites, the array will be reordered.
+	FSpriteGrouper() : mCellBase(0x40000000) {}
 	void Reorder(TArray<int> &items, const TArray<GLSprite> &sprites);
 };
 
