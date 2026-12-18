@@ -13,61 +13,6 @@ static Vector axis[3] =
 
 
 
-Vector Vector::Cross(Vector &v)
-{
-   float x, y, z;
-   Vector cp;
-
-   x = Y() * v.Z() - Z() * v.Y();
-   y = Z() * v.X() - X() * v.Z();
-   z = X() * v.Y() - Y() * v.X();
-
-   cp.Set(x, y, z);
-
-   return cp;
-}
-
-
-Vector Vector::operator- (Vector &v)
-{
-   float x, y, z;
-   Vector vec;
-
-   x = X() - v.X();
-   y = Y() - v.Y();
-   z = Z() - v.Z();
-
-   vec.Set(x, y, z);
-
-   return vec;
-}
-
-
-Vector Vector::operator+ (Vector &v)
-{
-   float x, y, z;
-   Vector vec;
-
-   x = X() + v.X();
-   y = Y() + v.Y();
-   z = Z() + v.Z();
-
-   vec.Set(x, y, z);
-
-   return vec;
-}
-
-
-Vector Vector::operator* (float f)
-{
-   Vector vec(X(), Y(), Z());
-
-   vec.Scale(f);
-
-   return vec;
-}
-
-
 Vector Vector::operator/ (float f)
 {
    Vector vec(X(), Y(), Z());
@@ -86,6 +31,20 @@ bool Vector::operator== (Vector &v)
 
 void Vector::GetRightUp(Vector &right, Vector &up)
 {
+   // This gets called for each dynamic light on each surface, but the result only depends
+   // on the surface's normal, which is the same for all lights on a wall and for nearly
+   // all floors and ceilings. So remember the last result instead of calculating it again.
+   static float lastn[3] = { 0.f, 0.f, 0.f };
+   static Vector lastright, lastup;
+   static bool valid = false;
+   if (valid && lastn[0] == X() && lastn[1] == Y() && lastn[2] == Z())
+   {
+      right = lastright;
+      up = lastup;
+      return;
+   }
+   lastn[0] = X(); lastn[1] = Y(); lastn[2] = Z();
+
    Vector n(X(), Y(), Z());
    Vector fn(fabsf(n.X()), fabsf(n.Y()), fabsf(n.Z()));
    int major = 0;
@@ -123,18 +82,10 @@ void Vector::GetRightUp(Vector &right, Vector &up)
    up = n.Cross(right);
    right.Normalize();
    up.Normalize();
-}
 
-
-void Vector::Scale(float scale)
-{
-   float x, y, z;
-
-   x = X() * scale;
-   y = Y() * scale;
-   z = Z() * scale;
-
-   Set(x, y, z);
+   lastright = right;
+   lastup = up;
+   valid = true;
 }
 
 
@@ -240,19 +191,5 @@ void Plane::Set(secplane_t &plane)
 }
 
 
-float Plane::DistToPoint(float x, float y, float z)
-{
-   Vector p;
-
-   p.Set(x, y, z);
-
-   return m_normal.Dot(p) + m_d;
-}
-
-
-bool Plane::PointOnSide(float x, float y, float z)
-{
-   return DistToPoint(x, y, z) < 0.f;
-}
 
 

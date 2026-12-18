@@ -200,7 +200,7 @@ public:
 	BYTE bMultiPatch:1;		// This is a multipatch texture (we really could use real type info for textures...)
 	BYTE bKeepAround:1;		// This texture was used as part of a multi-patch texture. Do not free it.
 
-	WORD Rotations;
+	int Rotations;			// index into SpriteFrames, -1 if this texture has no rotations
 	SWORD SkyOffset;
 
 	enum // UseTypes

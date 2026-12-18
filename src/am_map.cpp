@@ -2861,7 +2861,7 @@ void AM_drawAuthorMarkers ()
 		if (mark->picnum.isValid())
 		{
 			tex = TexMan(mark->picnum);
-			if (tex->Rotations != 0xFFFF)
+			if (tex->Rotations != -1)
 			{
 				spriteframe_t *sprframe = &SpriteFrames[tex->Rotations];
 				picnum = sprframe->Texture[0];

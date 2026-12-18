@@ -341,8 +341,8 @@ struct FSpriteModelFrame
 	float rotationSpeed;
 	unsigned int flags;
 	const PClass * type;
-	short sprite;
-	short frame;
+	int sprite;
+	int frame;	// Not a short, because ModelFrameHash also hashes the padding bytes
 	FState * state;	// for later!
 	int hashnext;
 	angle_t angleoffset;

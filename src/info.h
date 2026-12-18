@@ -64,7 +64,7 @@ struct FState
 {
 	FState		*NextState;
 	actionf_p	ActionFunc;
-	WORD		sprite;
+	int			sprite;
 	SWORD		Tics;
 	WORD		TicRange;
 	BYTE		Frame;

@@ -87,10 +87,31 @@ public:
 	   return (X() * v.X()) + (Y() * v.Y()) + (Z() * v.Z());
 	}
 	
-	Vector Cross(Vector &v);
-	Vector operator- (Vector &v);
-	Vector operator+ (Vector &v);
-	Vector operator* (float f);
+	// These are inline because they're used for each vertex of each dynamic light pass.
+	Vector Cross(Vector &v)
+	{
+	   Vector cp;
+	   cp.Set(Y() * v.Z() - Z() * v.Y(), Z() * v.X() - X() * v.Z(), X() * v.Y() - Y() * v.X());
+	   return cp;
+	}
+	Vector operator- (Vector &v)
+	{
+	   Vector vec;
+	   vec.Set(X() - v.X(), Y() - v.Y(), Z() - v.Z());
+	   return vec;
+	}
+	Vector operator+ (Vector &v)
+	{
+	   Vector vec;
+	   vec.Set(X() + v.X(), Y() + v.Y(), Z() + v.Z());
+	   return vec;
+	}
+	Vector operator* (float f)
+	{
+	   Vector vec(X(), Y(), Z());
+	   vec.Scale(f);
+	   return vec;
+	}
 	Vector operator/ (float f);
 	bool operator== (Vector &v);
 	bool operator!= (Vector &v) { return !((*this) == v); }
@@ -104,7 +125,10 @@ public:
 	void SetX(float x) { m_vec[0] = x; }
 	void SetY(float y) { m_vec[1] = y; }
 	void SetZ(float z) { m_vec[2] = z; }
-	void Scale(float scale);
+	void Scale(float scale)
+	{
+	   Set(X() * scale, Y() * scale, Z() * scale);
+	}
 	
 	Vector ProjectVector(Vector &a);
 	Vector ProjectPlane(Vector &right, Vector &up);
@@ -126,8 +150,13 @@ public:
    void Init(float a, float b, float c, float d);
    void Init(float *verts, int numVerts);
    void Set(secplane_t &plane);
-   float DistToPoint(float x, float y, float z);
-   bool PointOnSide(float x, float y, float z);
+   float DistToPoint(float x, float y, float z)
+   {
+      Vector p;
+      p.Set(x, y, z);
+      return m_normal.Dot(p) + m_d;
+   }
+   bool PointOnSide(float x, float y, float z) { return DistToPoint(x, y, z) < 0.f; }
    bool PointOnSide(Vector &v) { return PointOnSide(v.X(), v.Y(), v.Z()); }
    bool ValidNormal() { return m_normal.Length() == 1.f; }
 

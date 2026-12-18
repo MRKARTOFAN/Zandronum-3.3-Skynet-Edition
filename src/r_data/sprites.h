@@ -39,7 +39,7 @@ struct spritedef_t
 		DWORD dwName;
 	};
 	BYTE numframes;
-	WORD spriteframes;
+	DWORD spriteframes;		// index of the first frame in SpriteFrames. 16 bits are not enough for this.
 };
 
 extern TArray<spriteframe_t> SpriteFrames;

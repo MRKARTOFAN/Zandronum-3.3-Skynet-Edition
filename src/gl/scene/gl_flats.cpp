@@ -202,10 +202,12 @@ void GLFlat::DrawSubsectorLights(subsector_t * sub, int pass)
 			node=node->nextLight;
 			continue;
 		}
-		draw_dlightf++;
 
-		// Render the light
-		gl_Batch.BeginPrimitive(GL_TRIANGLE_FAN);
+		// Calculate everything first so that the light can be skipped if it doesn't
+		// touch this polygon. That's the same check as for walls in GLWall::PrepareLight.
+		static TArray<float> lv;
+		lv.Resize(sub->numlines * 3);
+		int outcnt[4] = { 0, 0, 0, 0 };
 		for(k = 0, v = sub->firstline; k < sub->numlines; k++, v++)
 		{
 			vertex_t *vt = v->v1;
@@ -213,9 +215,31 @@ void GLFlat::DrawSubsectorLights(subsector_t * sub, int pass)
 
 			t1.Set(vt->fx, zc, vt->fy);
 			Vector nearToVert = t1 - nearPt;
-			gl_Batch.TexCoord( (nearToVert.Dot(right) * scale) + 0.5f, (nearToVert.Dot(up) * scale) + 0.5f);
+			float u = (nearToVert.Dot(right) * scale) + 0.5f;
+			float tv = (nearToVert.Dot(up) * scale) + 0.5f;
+			if (u < 0) outcnt[0]++;
+			if (u > 1) outcnt[1]++;
+			if (tv < 0) outcnt[2]++;
+			if (tv > 1) outcnt[3]++;
+			lv[k*3] = u;
+			lv[k*3+1] = tv;
+			lv[k*3+2] = zc;
+		}
+		const int n = sub->numlines;
+		if (outcnt[0] == n || outcnt[1] == n || outcnt[2] == n || outcnt[3] == n)
+		{
+			node = node->nextLight;
+			continue;
+		}
+		draw_dlightf++;
 
-			gl_Batch.Vertex(vt->fx, zc, vt->fy);
+		// Render the light
+		gl_Batch.BeginPrimitive(GL_TRIANGLE_FAN);
+		for(k = 0, v = sub->firstline; k < sub->numlines; k++, v++)
+		{
+			vertex_t *vt = v->v1;
+			gl_Batch.TexCoord(lv[k*3], lv[k*3+1]);
+			gl_Batch.Vertex(vt->fx, lv[k*3+2], vt->fy);
 		}
 
 		gl_Batch.EndPrimitive();
