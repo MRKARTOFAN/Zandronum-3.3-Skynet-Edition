@@ -2,6 +2,7 @@
 #define __GL_BASIC
 
 #include <new>
+#include <string.h>
 #include "stats.h"
 
 
@@ -62,7 +63,10 @@ public:
 		}
 		T * newo=TheFreeList.GetNew();
 
-		*newo=*t;
+		// This must be a byte copy. An assignment doesn't need to copy the padding
+		// between the members so the memcmp above would never find this entry again.
+		// For skies this caused a separate portal for each single sky surface.
+		memcpy(newo, t, sizeof(T));
 		Array.Push(newo);
 		return newo;
 	}
