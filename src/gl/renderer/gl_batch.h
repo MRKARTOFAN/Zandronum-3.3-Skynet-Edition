@@ -1,6 +1,7 @@
 #ifndef __GL_BATCH_H
 #define __GL_BATCH_H
 
+#include <string.h>
 #include "tarray.h"
 
 //==========================================================================
@@ -28,6 +29,83 @@
 //
 //==========================================================================
 
+//==========================================================================
+//
+// Geometry cache
+//
+// Vertices stay in the GPU buffer until it's full. A primitive that's drawn
+// again with exactly the same input (same subsector, same plane, same texture
+// placement, same color, light and fog) doesn't have to be created and sent
+// again, it only needs new indices.
+//
+// The caller owns one FBatchCacheSlot for each thing that can be cached and
+// describes everything that goes into its vertices with an FBatchKey. The
+// batch adds the current vertex attributes to the key. Anything that changes,
+// like a moving floor or a flickering light, just gets a different key and
+// creates new vertices. All slots become invalid when the buffer is full and
+// gets replaced, and when a new level starts.
+//
+//==========================================================================
+
+struct FBatchKey
+{
+	unsigned long long a, b;		// two independent 64 bit hashes
+
+	FBatchKey() : a(0x243F6A8885A308D3ULL), b(0x13198A2E03707344ULL) {}
+
+	static unsigned long long Mix(unsigned long long k)
+	{
+		k ^= k >> 33;
+		k *= 0xff51afd7ed558ccdULL;
+		k ^= k >> 33;
+		k *= 0xc4ceb9fe1a85ec53ULL;
+		k ^= k >> 33;
+		return k;
+	}
+
+	// Cheap on purpose because this is done for every flat. Finish() does the
+	// thorough mixing once at the end.
+	void Add(unsigned long long v)
+	{
+		a = (a ^ v) * 0x9E3779B97F4A7C15ULL;
+		b = (b + v) * 0xC2B2AE3D27D4EB4FULL;
+		b ^= b >> 29;
+	}
+
+	void Finish()
+	{
+		a = Mix(a);
+		b = Mix(b ^ 0x165667B19E3779F9ULL);
+	}
+
+	void Add(int v) { Add((unsigned long long)(unsigned int)v); }
+	void Add(unsigned int v) { Add((unsigned long long)v); }
+
+	void Add(float v)
+	{
+		unsigned int i;
+		memcpy(&i, &v, sizeof(i));
+		Add((unsigned long long)i);
+	}
+
+	void Add(double v)
+	{
+		unsigned long long i;
+		memcpy(&i, &v, sizeof(i));
+		Add(i);
+	}
+
+	bool operator== (const FBatchKey &o) const { return a == o.a && b == o.b; }
+};
+
+struct FBatchCacheSlot
+{
+	unsigned long long a, b;	// the key
+	unsigned int first;			// absolute index of the first vertex in the GPU buffer
+	unsigned int count;
+	unsigned int generation;	// 0 is never valid
+};
+
 struct FBatchVertex
 {
 	float x, z, y;			// same order as in FFlatVertex
@@ -42,10 +120,15 @@ class FRenderBatch
 {
 	enum
 	{
-		VERTEX_BUFFER_SIZE = 4*1024*1024,
-		INDEX_BUFFER_SIZE = 1024*1024,
+		// Large enough to keep the geometry of a big map for a while.
+		VERTEX_BUFFER_SIZE = 32*1024*1024,
+		INDEX_BUFFER_SIZE = 4*1024*1024,
 		// A batch must always fit into the buffers.
 		MAX_BATCH_VERTICES = 16384,
+		MAX_BATCH_INDICES = 65536,
+		// Space that's reserved for the new vertices of one batch. A batch is flushed
+		// once it has MAX_BATCH_VERTICES, this leaves room for the last primitive.
+		RESERVED_VERTICES = 2*MAX_BATCH_VERTICES,
 	};
 
 	struct FBlendState
@@ -75,6 +158,18 @@ class FRenderBatch
 	int mPrimType;
 	unsigned int mPrimStart;
 
+	// Absolute index in the GPU buffer of the first new vertex of the current batch.
+	unsigned int mBatchBase;
+
+	unsigned int mGeneration;		// slots with another generation are invalid
+	FBatchCacheSlot *mCacheSlot;	// the current primitive gets stored here
+	FBatchKey mCacheKey;
+	bool mAttrKeyValid;
+	FBatchKey mAttrKey;				// key of the current vertex attributes
+	FBatchKey mLastInKey, mLastOutKey;	// the last result of adding the attributes and the type
+	int mLastType;
+	bool mLastKeyValid;
+
 	FBatchVertex mCurrent;			// the current vertex attributes
 	FBlendState mBlend;				// the requested state
 	FBlendState mAppliedBlend;		// the state that the driver knows about
@@ -85,6 +180,8 @@ class FRenderBatch
 	void Upload(unsigned int target, unsigned int offset, unsigned int size, const void *data);
 	void DoFlush();
 	void GrowVertexArray();
+	void PrepareVertexSpace();
+	void AddIndices(unsigned int first, unsigned int count);
 
 public:
 	FRenderBatch();
@@ -107,6 +204,16 @@ public:
 	{
 		if (mIndexCount > 0) DoFlush();
 	}
+
+	// Makes all cache slots invalid. Must be called when a new level starts.
+	void InvalidateCache();
+
+	// Like BeginPrimitive, but returns true if this primitive is still in the
+	// GPU buffer. Then it has already been added and the caller must skip it,
+	// including EndPrimitive. Otherwise the caller creates it as usual and it
+	// gets stored in the slot. In that case every vertex must get TexCoord and
+	// Vertex, and the attributes must not be changed before EndPrimitive.
+	bool BeginCachedPrimitive(int type, const FBatchKey &key, FBatchCacheSlot &slot);
 
 	// Vertex attributes
 	void Color(float r, float g, float b, float a = 1.f);

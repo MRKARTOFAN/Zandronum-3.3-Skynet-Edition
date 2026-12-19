@@ -876,6 +876,115 @@ struct FDrawItemSortKey
 	}
 };
 
+//==========================================================================
+//
+// Gives the same order as std::sort with FDrawItemSortKey::operator<, but in
+// linear time: The keys are created in index order, so two stable counting
+// sorts, first by clamp mode and light level and then by texture, result in
+// exactly the same order. Returns false if a value doesn't fit.
+//
+//==========================================================================
+
+static bool SortDrawItemKeys(TArray<FDrawItemSortKey> &keys)
+{
+	static TArray<FDrawItemSortKey> tmp;
+	static TArray<unsigned int> counts;
+	static TArray<FMaterial *> textures;
+	static TArray<FMaterial *> hashkeys;
+	static TArray<unsigned int> hashranks;
+
+	const unsigned int n = keys.Size();
+
+	// First pass: clamp mode and light level
+	counts.Resize(8 * 256);
+	memset(&counts[0], 0, counts.Size() * sizeof(unsigned int));
+	for (unsigned int i = 0; i < n; i++)
+	{
+		const FDrawItemSortKey &k = keys[i];
+		if ((unsigned)k.clampmode >= 8 || (unsigned)k.lightlevel >= 256) return false;
+		counts[k.clampmode * 256 + k.lightlevel]++;
+	}
+	unsigned int sum = 0;
+	for (unsigned int i = 0; i < counts.Size(); i++)
+	{
+		const unsigned int c = counts[i];
+		counts[i] = sum;
+		sum += c;
+	}
+	tmp.Resize(n);
+	for (unsigned int i = 0; i < n; i++)
+	{
+		const FDrawItemSortKey &k = keys[i];
+		tmp[counts[k.clampmode * 256 + k.lightlevel]++] = k;
+	}
+
+	// Second pass: texture. Give each texture its rank in pointer order.
+	unsigned int hashsize = 64;
+	while (hashsize < n * 2) hashsize <<= 1;
+	hashkeys.Resize(hashsize);
+	hashranks.Resize(hashsize);
+	memset(&hashkeys[0], 0, hashsize * sizeof(FMaterial *));
+	const unsigned int mask = hashsize - 1;
+	textures.Clear();
+	bool hasnull = false;
+	for (unsigned int i = 0; i < n; i++)
+	{
+		FMaterial *tex = tmp[i].tex;
+		if (tex == NULL)
+		{
+			hasnull = true;
+			continue;
+		}
+		unsigned int h = (unsigned int)(((size_t)tex >> 4) * 2654435761u) & mask;
+		while (hashkeys[h] != NULL && hashkeys[h] != tex) h = (h + 1) & mask;
+		if (hashkeys[h] == NULL)
+		{
+			hashkeys[h] = tex;
+			textures.Push(tex);
+		}
+	}
+	std::sort(&textures[0], &textures[0] + textures.Size());
+	const unsigned int first = hasnull ? 1 : 0;	// NULL is always the lowest
+	for (unsigned int i = 0; i < textures.Size(); i++)
+	{
+		FMaterial *tex = textures[i];
+		unsigned int h = (unsigned int)(((size_t)tex >> 4) * 2654435761u) & mask;
+		while (hashkeys[h] != tex) h = (h + 1) & mask;
+		hashranks[h] = i + first;
+	}
+
+	const unsigned int numranks = textures.Size() + first;
+	counts.Resize(numranks);
+	memset(&counts[0], 0, numranks * sizeof(unsigned int));
+	static TArray<unsigned int> ranks;
+	ranks.Resize(n);
+	for (unsigned int i = 0; i < n; i++)
+	{
+		FMaterial *tex = tmp[i].tex;
+		unsigned int rank = 0;
+		if (tex != NULL)
+		{
+			unsigned int h = (unsigned int)(((size_t)tex >> 4) * 2654435761u) & mask;
+			while (hashkeys[h] != tex) h = (h + 1) & mask;
+			rank = hashranks[h];
+		}
+		ranks[i] = rank;
+		counts[rank]++;
+	}
+	sum = 0;
+	for (unsigned int i = 0; i < numranks; i++)
+	{
+		const unsigned int c = counts[i];
+		counts[i] = sum;
+		sum += c;
+	}
+	for (unsigned int i = 0; i < n; i++)
+	{
+		keys[counts[ranks[i]]++] = tmp[i];
+	}
+	return true;
+}
+
 void GLDrawList::Sort()
 {
 	static TArray<FDrawItemSortKey> keys;
@@ -915,7 +1024,7 @@ void GLDrawList::Sort()
 			case GLDIT_POLY: break;
 			}
 		}
-		std::sort(&keys[0], &keys[0] + keys.Size());
+		if (!SortDrawItemKeys(keys)) std::sort(&keys[0], &keys[0] + keys.Size());
 
 		sorteditems.Clear();
 		for (unsigned int i = 0; i < keys.Size(); i++)

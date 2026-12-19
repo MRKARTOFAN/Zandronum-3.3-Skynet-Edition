@@ -49,7 +49,7 @@ CVAR(Bool, gl_batching, true, CVAR_ARCHIVE|CVAR_GLOBALCONFIG)
 FRenderBatch gl_Batch;
 
 // Statistics
-int batch_drawcalls, batch_primitives;
+int batch_drawcalls, batch_primitives, batch_cached;
 
 #define BVO ((FBatchVertex*)NULL)
 
@@ -67,6 +67,12 @@ FRenderBatch::FRenderBatch()
 	mVertexCount = mIndexCount = 0;
 	mPrimType = 0;
 	mPrimStart = 0;
+	mBatchBase = 0;
+	mGeneration = 1;
+	mCacheSlot = NULL;
+	mAttrKeyValid = false;
+	mLastKeyValid = false;
+	mLastType = 0;
 
 	memset(&mCurrent, 0, sizeof(mCurrent));
 	mCurrent.color[0] = mCurrent.color[1] = mCurrent.color[2] = mCurrent.color[3] = 1.f;
@@ -94,6 +100,8 @@ void FRenderBatch::CreateBuffers()
 	mActive = mArraysBound = false;
 	mVertexCount = mIndexCount = 0;
 	mVertexBuffer = mIndexBuffer = 0;
+	mCacheSlot = NULL;
+	InvalidateCache();
 
 	// The attributes for fog and light only exist in the shaders for shader model 4.
 	if (gl.shadermodel == 4 && (gl.flags & RFL_VBO))
@@ -111,6 +119,70 @@ void FRenderBatch::DeleteBuffers()
 	if (mVertexBuffer != 0) glDeleteBuffers(1, &mVertexBuffer);
 	if (mIndexBuffer != 0) glDeleteBuffers(1, &mIndexBuffer);
 	mVertexBuffer = mIndexBuffer = 0;
+	InvalidateCache();
+}
+
+//==========================================================================
+//
+// Geometry cache
+//
+//==========================================================================
+
+void FRenderBatch::InvalidateCache()
+{
+	if (++mGeneration == 0) mGeneration = 1;
+}
+
+//==========================================================================
+//
+// The new vertices of a batch get absolute indices so that cached and new
+// primitives can be mixed. So there must be enough space left for them before
+// the first one is added. If the buffer is full, everything in it is thrown
+// away and the cache starts over.
+//
+//==========================================================================
+
+void FRenderBatch::PrepareVertexSpace()
+{
+	if (mVertexPos + RESERVED_VERTICES * sizeof(FBatchVertex) > VERTEX_BUFFER_SIZE)
+	{
+		// Cached primitives in this batch use the old buffer contents.
+		if (mIndexCount > 0) DoFlush();
+		BindArrays();
+		glBufferData(GL_ARRAY_BUFFER, VERTEX_BUFFER_SIZE, NULL, GL_STREAM_DRAW);
+		mVertexPos = 0;
+		InvalidateCache();
+	}
+	mBatchBase = mVertexPos / sizeof(FBatchVertex);
+}
+
+void FRenderBatch::AddIndices(unsigned int first, unsigned int count)
+{
+	const unsigned int needed = (count - 2) * 3;
+	if (mIndexCount + needed > mIndices.Size()) mIndices.Reserve(MAX(4096u, mIndices.Size() + needed));
+
+	unsigned int *index = &mIndices[mIndexCount];
+	if (mPrimType == GL_TRIANGLE_STRIP)
+	{
+		for (unsigned int i = 2; i < count; i++)
+		{
+			// Every second triangle must be flipped to preserve the orientation
+			*index++ = first + i - 2 + (i & 1);
+			*index++ = first + i - 1 - (i & 1);
+			*index++ = first + i;
+		}
+	}
+	else
+	{
+		for (unsigned int i = 2; i < count; i++)
+		{
+			*index++ = first;
+			*index++ = first + i - 1;
+			*index++ = first + i;
+		}
+	}
+	mIndexCount += needed;
+	batch_primitives++;
 }
 
 //==========================================================================
@@ -267,25 +339,15 @@ void FRenderBatch::DoFlush()
 
 	BindArrays();
 
-	if (mVertexPos + vertexsize > VERTEX_BUFFER_SIZE)
-	{
-		glBufferData(GL_ARRAY_BUFFER, VERTEX_BUFFER_SIZE, NULL, GL_STREAM_DRAW);
-		mVertexPos = 0;
-	}
 	if (mIndexPos + indexsize > INDEX_BUFFER_SIZE)
 	{
 		glBufferData(GL_ELEMENT_ARRAY_BUFFER, INDEX_BUFFER_SIZE, NULL, GL_STREAM_DRAW);
 		mIndexPos = 0;
 	}
 
-	// The vertex position is always a multiple of the vertex size.
-	const unsigned int firstvertex = mVertexPos / sizeof(FBatchVertex);
-	for (unsigned int i = 0; i < mIndexCount; i++)
-	{
-		mIndices[i] += firstvertex;
-	}
-
-	Upload(GL_ARRAY_BUFFER, mVertexPos, vertexsize, &mVertices[0]);
+	// The indices are already absolute. PrepareVertexSpace made sure that the
+	// new vertices fit at mVertexPos, which is where mBatchBase points to.
+	if (vertexsize > 0) Upload(GL_ARRAY_BUFFER, mVertexPos, vertexsize, &mVertices[0]);
 	Upload(GL_ELEMENT_ARRAY_BUFFER, mIndexPos, indexsize, &mIndices[0]);
 	glDrawElements(GL_TRIANGLES, mIndexCount, GL_UNSIGNED_INT, (const char *)NULL + mIndexPos);
 
@@ -303,6 +365,7 @@ void FRenderBatch::DoFlush()
 
 void FRenderBatch::Color(float r, float g, float b, float a)
 {
+	mAttrKeyValid = false;
 	mCurrent.color[0] = r;
 	mCurrent.color[1] = g;
 	mCurrent.color[2] = b;
@@ -312,12 +375,14 @@ void FRenderBatch::Color(float r, float g, float b, float a)
 
 void FRenderBatch::LightLevel(float light)
 {
+	mAttrKeyValid = false;
 	mCurrent.lightlevel = light;
 	if (!mActive) glVertexAttrib1f(VATTR_LIGHTLEVEL, light);
 }
 
 void FRenderBatch::FogParams(float factor, float dist, float density)
 {
+	mAttrKeyValid = false;
 	mCurrent.fogparams[0] = factor;
 	mCurrent.fogparams[1] = dist;
 	mCurrent.fogparams[2] = density;
@@ -325,6 +390,7 @@ void FRenderBatch::FogParams(float factor, float dist, float density)
 
 void FRenderBatch::GlowDistance(float top, float bottom)
 {
+	mAttrKeyValid = false;
 	mCurrent.glowdist[0] = top;
 	mCurrent.glowdist[1] = bottom;
 	if (!mActive) glVertexAttrib2f(VATTR_GLOWDISTANCE, top, bottom);
@@ -354,8 +420,67 @@ void FRenderBatch::BeginPrimitive(int type)
 		Flush();
 		ApplyBlendState();
 	}
+	if (mVertexCount == 0) PrepareVertexSpace();
 	mPrimType = type;
 	mPrimStart = mVertexCount;
+	mCacheSlot = NULL;
+}
+
+bool FRenderBatch::BeginCachedPrimitive(int type, const FBatchKey &inkey, FBatchCacheSlot &slot)
+{
+	if (!mActive)
+	{
+		glBegin(type);
+		return false;
+	}
+
+	if (!(mBlend == mAppliedBlend))
+	{
+		Flush();
+		ApplyBlendState();
+	}
+
+	// Add the current vertex attributes and the primitive type to the key.
+	// All subsectors of a flat use the same key so remember the last result.
+	if (!mAttrKeyValid)
+	{
+		mAttrKey = FBatchKey();
+		for (int i = 0; i < 4; i++) mAttrKey.Add(mCurrent.color[i]);
+		for (int i = 0; i < 3; i++) mAttrKey.Add(mCurrent.fogparams[i]);
+		mAttrKey.Add(mCurrent.lightlevel);
+		mAttrKey.Add(mCurrent.glowdist[0]);
+		mAttrKey.Add(mCurrent.glowdist[1]);
+		mAttrKeyValid = true;
+		mLastKeyValid = false;
+	}
+	if (!mLastKeyValid || !(mLastInKey == inkey) || mLastType != type)
+	{
+		mLastOutKey = inkey;
+		mLastOutKey.Add(mAttrKey.a);
+		mLastOutKey.Add(mAttrKey.b);
+		mLastOutKey.Add((unsigned int)type);
+		mLastOutKey.Finish();
+		mLastInKey = inkey;
+		mLastType = type;
+		mLastKeyValid = true;
+	}
+	const FBatchKey &key = mLastOutKey;
+
+	mPrimType = type;
+	if (slot.generation == mGeneration && slot.a == key.a && slot.b == key.b)
+	{
+		// Still in the buffer, so only the indices are needed.
+		AddIndices(slot.first, slot.count);
+		batch_cached++;
+		if (mIndexCount >= MAX_BATCH_INDICES) DoFlush();
+		return true;
+	}
+
+	if (mVertexCount == 0) PrepareVertexSpace();
+	mPrimStart = mVertexCount;
+	mCacheSlot = &slot;
+	mCacheKey = key;
+	return false;
 }
 
 void FRenderBatch::EndPrimitive()
@@ -367,39 +492,27 @@ void FRenderBatch::EndPrimitive()
 	}
 
 	const unsigned int count = mVertexCount - mPrimStart;
+	FBatchCacheSlot *slot = mCacheSlot;
+	mCacheSlot = NULL;
 	if (count < 3)
 	{
 		mVertexCount = mPrimStart;
 		return;
 	}
 
-	const unsigned int needed = (count - 2) * 3;
-	if (mIndexCount + needed > mIndices.Size()) mIndices.Reserve(MAX(4096u, mIndices.Size() + needed));
+	AddIndices(mBatchBase + mPrimStart, count);
 
-	unsigned int *index = &mIndices[mIndexCount];
-	if (mPrimType == GL_TRIANGLE_STRIP)
+	if (slot != NULL)
 	{
-		for (unsigned int i = 2; i < count; i++)
-		{
-			// Every second triangle must be flipped to preserve the orientation
-			*index++ = mPrimStart + i - 2 + (i & 1);
-			*index++ = mPrimStart + i - 1 - (i & 1);
-			*index++ = mPrimStart + i;
-		}
+		// The vertices will be uploaded with this batch and stay where they are.
+		slot->a = mCacheKey.a;
+		slot->b = mCacheKey.b;
+		slot->first = mBatchBase + mPrimStart;
+		slot->count = count;
+		slot->generation = mGeneration;
 	}
-	else
-	{
-		for (unsigned int i = 2; i < count; i++)
-		{
-			*index++ = mPrimStart;
-			*index++ = mPrimStart + i - 1;
-			*index++ = mPrimStart + i;
-		}
-	}
-	mIndexCount += needed;
-	batch_primitives++;
 
-	if (mVertexCount >= MAX_BATCH_VERTICES) DoFlush();
+	if (mVertexCount >= MAX_BATCH_VERTICES || mIndexCount >= MAX_BATCH_INDICES) DoFlush();
 }
 
 //==========================================================================

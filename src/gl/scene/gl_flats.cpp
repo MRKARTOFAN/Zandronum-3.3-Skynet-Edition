@@ -122,6 +122,14 @@ bool gl_SetPlaneTextureRotation(const GLSectorPlane * secplane, FMaterial * glte
 //
 //==========================================================================
 
+// Keeps the vertices of floors and ceilings in the GPU buffer. Can be turned off in case of problems.
+CVAR(Bool, gl_flatcache, true, CVAR_ARCHIVE|CVAR_GLOBALCONFIG)
+
+// One cache slot for each subsector's floor and ceiling, plus one each for
+// planes that don't belong to the subsector's own sector (3D floors and the
+// workarounds for missing textures).
+static TArray<FBatchCacheSlot> FlatCacheSlots;
+
 struct FPlaneTextureMatrix
 {
 	double uu, uv, u0;
@@ -314,9 +322,21 @@ bool GLFlat::SetupSubsectorLights(bool lightsapplied, subsector_t * sub)
 //
 //==========================================================================
 
-void GLFlat::DrawSubsector(subsector_t * sub, const FPlaneTextureMatrix *matrix)
+void GLFlat::DrawSubsector(subsector_t * sub, const FPlaneTextureMatrix *matrix, const FBatchKey *flatkey, int slotkind)
 {
-	gl_Batch.BeginPrimitive(GL_TRIANGLE_FAN);
+	if (flatkey != NULL)
+	{
+		// The subsector is given by the slot. The vertices also depend on the plane,
+		// the texture matrix and the vertex attributes, which the batch adds itself.
+		FBatchCacheSlot &slot = FlatCacheSlots[(sub - subsectors) * 4 + slotkind];
+		if (gl_Batch.BeginCachedPrimitive(GL_TRIANGLE_FAN, *flatkey, slot))
+		{
+			flatvertices += sub->numlines;
+			flatprimitives++;
+			return;
+		}
+	}
+	else gl_Batch.BeginPrimitive(GL_TRIANGLE_FAN);
 
 	for(unsigned int k=0; k<sub->numlines; k++)
 	{
@@ -344,12 +364,39 @@ void GLFlat::DrawSubsectors(int pass, bool istrans, const FPlaneTextureMatrix *m
 {
 	bool lightsapplied = false;
 
+	// Everything that goes into the vertices except the subsector itself.
+	FBatchKey flatkey;
+	const FBatchKey *pkey = NULL;
+	if (gl_flatcache && gl_Batch.IsActive())
+	{
+		if (FlatCacheSlots.Size() != (unsigned)numsubsectors * 4)
+		{
+			FlatCacheSlots.Resize(numsubsectors * 4);
+			memset(&FlatCacheSlots[0], 0, FlatCacheSlots.Size() * sizeof(FBatchCacheSlot));
+		}
+		flatkey.Add(plane.plane.a);
+		flatkey.Add(plane.plane.b);
+		flatkey.Add(plane.plane.c);
+		flatkey.Add(plane.plane.d);
+		flatkey.Add(plane.plane.ic);
+		flatkey.Add(dz);
+		if (matrix != NULL)
+		{
+			flatkey.Add(matrix->uu); flatkey.Add(matrix->uv); flatkey.Add(matrix->u0);
+			flatkey.Add(matrix->vu); flatkey.Add(matrix->vv); flatkey.Add(matrix->v0);
+		}
+		else flatkey.Add(0x5ca1ab1eU);
+		pkey = &flatkey;
+	}
+	const int ownslot = ceiling ? 1 : 0;
+	const int otherslot = ownslot + 2;
+
 	gl_RenderState.Apply();
 	if (sub)
 	{
 		// This represents a single subsector
 		if (pass == GLPASS_ALL) lightsapplied = SetupSubsectorLights(lightsapplied, sub);
-		DrawSubsector(sub, matrix);
+		DrawSubsector(sub, matrix, pkey, otherslot);
 	}
 	else
 	{
@@ -382,7 +429,7 @@ void GLFlat::DrawSubsectors(int pass, bool istrans, const FPlaneTextureMatrix *m
 				if (gl_drawinfo->ss_renderflags[sub-subsectors]&renderflags || istrans)
 				{
 					if (pass == GLPASS_ALL) lightsapplied = SetupSubsectorLights(lightsapplied, sub);
-					DrawSubsector(sub, matrix);
+					DrawSubsector(sub, matrix, pkey, (renderflags & SSRF_RENDER3DPLANES) ? otherslot : ownslot);
 				}
 			}
 		}
@@ -397,7 +444,7 @@ void GLFlat::DrawSubsectors(int pass, bool istrans, const FPlaneTextureMatrix *m
 			while (node)
 			{
 				if (pass == GLPASS_ALL) lightsapplied = SetupSubsectorLights(lightsapplied, node->sub);
-				DrawSubsector(node->sub, matrix);
+				DrawSubsector(node->sub, matrix, pkey, otherslot);
 				node = node->next;
 			}
 		}

@@ -132,7 +132,7 @@ extern int rendered_lines,rendered_flats,rendered_sprites,rendered_decals,render
 extern int rendered_portals;
 
 extern int vertexcount, flatvertices, flatprimitives;
-extern int batch_primitives, batch_drawcalls;
+extern int batch_primitives, batch_drawcalls, batch_cached;
 
 void ResetProfilingData();
 void CheckBench();

@@ -54,6 +54,7 @@
 #include "g_level.h"
 
 #include "gl/renderer/gl_renderer.h"
+#include "gl/renderer/gl_batch.h"
 #include "gl/data/gl_data.h"
 #include "gl/data/gl_vertexbuffer.h"
 #include "gl/dynlights/gl_dynlight.h"
@@ -623,6 +624,9 @@ void gl_PreprocessLevel()
 	}
 
 	gl_InitPortals();
+
+	// Cached geometry from the last level must not be used.
+	gl_Batch.InvalidateCache();
 
 	if (GLRenderer != NULL) 
 	{

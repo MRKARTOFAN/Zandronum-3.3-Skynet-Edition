@@ -21,6 +21,7 @@ struct GLSkyInfo;
 struct FTexCoordInfo;
 struct FPortal;
 struct FPlaneTextureMatrix;
+struct FBatchKey;
 
 
 enum WallTypes
@@ -272,7 +273,7 @@ public:
 	int dynlightindex;
 
 	bool SetupSubsectorLights(bool lightsapplied, subsector_t * sub);
-	void DrawSubsector(subsector_t * sub, const FPlaneTextureMatrix *matrix = NULL);
+	void DrawSubsector(subsector_t * sub, const FPlaneTextureMatrix *matrix = NULL, const FBatchKey *flatkey = NULL, int slotkind = 0);
 	void DrawSubsectorLights(subsector_t * sub, int pass);
 	void DrawSubsectors(int pass, bool istrans, const FPlaneTextureMatrix *matrix = NULL);
 

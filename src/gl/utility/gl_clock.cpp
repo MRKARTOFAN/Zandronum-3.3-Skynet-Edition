@@ -137,7 +137,7 @@ void ResetProfilingData()
 	RenderSprite.Reset();
 	SetupSprite.Reset();
 
-	batch_primitives=batch_drawcalls=0;
+	batch_primitives=batch_drawcalls=batch_cached=0;
 	flatvertices=flatprimitives=vertexcount=0;
 	render_texsplit=render_vertexsplit=rendered_lines=rendered_flats=rendered_sprites=rendered_decals=rendered_portals = 0;
 }
@@ -168,9 +168,9 @@ static void AppendRenderStats(FString &out)
 	out.AppendFormat("Walls: %d (%d splits, %d t-splits, %d vertices)\n"
 		"Flats: %d (%d primitives, %d vertices)\n"
 		"Sprites: %d, Decals=%d, Portals: %d\n"
-		"Batching: %d primitives in %d draw calls\n",
+		"Batching: %d primitives in %d draw calls, %d cached\n",
 		rendered_lines, render_vertexsplit, render_texsplit, vertexcount, rendered_flats, flatprimitives, flatvertices, rendered_sprites,rendered_decals, rendered_portals,
-		batch_primitives, batch_drawcalls );
+		batch_primitives, batch_drawcalls, batch_cached );
 }
 
 static void AppendLightStats(FString &out)
