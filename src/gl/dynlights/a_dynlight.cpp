@@ -156,6 +156,7 @@ void ADynamicLight::BeginPlay()
 
 	m_intensity[0] = args[LIGHT_INTENSITY];
 	m_intensity[1] = args[LIGHT_SECONDARY_INTENSITY];
+	m_linkedRadius = 0;
 }
 
 //==========================================================================
@@ -344,7 +345,6 @@ void ADynamicLight::UpdateLocation()
 {
 	fixed_t oldx=x;
 	fixed_t oldy=y;
-	fixed_t oldradius=radius;
 	float intensity;
 
 	if (IsActive())
@@ -355,8 +355,14 @@ void ADynamicLight::UpdateLocation()
 			PrevX = x = target->x + FixedMul(m_offX, finecosine[angle]) + FixedMul(m_offZ, finesine[angle]);
 			PrevY = y = target->y + FixedMul(m_offX, finesine[angle]) - FixedMul(m_offZ, finecosine[angle]);
 			PrevZ = z = target->z + m_offY + target->GetBobOffset();
-			subsector = R_PointInSubsector(x, y);
-			Sector = subsector->sector;
+			// Finding the subsector means walking down the BSP tree. This is done
+			// at least once per tic for every attached light, so skip it if the
+			// light didn't move.
+			if (x != oldx || y != oldy || subsector == NULL)
+			{
+				subsector = R_PointInSubsector(x, y);
+				Sector = subsector->sector;
+			}
 		}
 
 
@@ -377,7 +383,11 @@ void ADynamicLight::UpdateLocation()
 
 		radius = FLOAT2FIXED(intensity * 2.0f * gl_lights_size);
 
-		if (x!=oldx || y!=oldy || radius!=oldradius) 
+		// Relinking is expensive. If the light only got a bit smaller (e.g. animations
+		// that use different lights for each frame) the old lists can be kept. They then
+		// contain a few surfaces too many, but everything that uses them checks the
+		// real distance and radius anyway.
+		if (x!=oldx || y!=oldy || radius > m_linkedRadius || radius < m_linkedRadius / 2) 
 		{
 			//Update the light lists
 			LinkLight();
@@ -581,6 +591,8 @@ void ADynamicLight::LinkLight()
 {
 	// mark the old light nodes
 	FLightNode * node;
+
+	m_linkedRadius = radius;
 	
 	node = touching_sides;
 	while (node)

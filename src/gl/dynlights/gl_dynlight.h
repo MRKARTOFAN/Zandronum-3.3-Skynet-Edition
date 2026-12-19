@@ -94,6 +94,7 @@ public:
 	bool IsAdditive() { return !!(flags4&MF4_ADDITIVE); }
 	FState *targetState;
 	FLightNode * touching_sides;
+	fixed_t m_linkedRadius;		// the radius that was used by the last LinkLight call
 	FLightNode * touching_subsectors;
 
 private:
