@@ -20,6 +20,17 @@ __forceinline long long GetClockCycle ()
 #endif
 }
 
+#elif defined(__GNUG__) && defined(__x86_64__)
+
+extern double gl_SecondsPerCycle;
+extern double gl_MillisecPerCycle;
+
+// All 64-bit x86 CPUs have RDTSC. Without this the render timers were always 0 on 64-bit Linux.
+inline long long GetClockCycle()
+{
+	return (long long)__builtin_ia32_rdtsc();
+}
+
 #elif defined(__GNUG__) && defined(__i386__)
 
 extern double gl_SecondsPerCycle;

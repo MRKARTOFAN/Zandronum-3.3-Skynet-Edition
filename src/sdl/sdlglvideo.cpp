@@ -130,8 +130,12 @@ static MiniModeInfo WinModes[] =
 
 // CODE --------------------------------------------------------------------
 
+void gl_CalculateCPUSpeed();
+
 SDLGLVideo::SDLGLVideo (int parm)
 {
+	// The render timers need to know the CPU speed. Win32GLVideo does the same.
+	gl_CalculateCPUSpeed();
 	IteratorBits = 0;
 	IteratorFS = false;
     if( SDL_Init( SDL_INIT_VIDEO ) < 0 ) {

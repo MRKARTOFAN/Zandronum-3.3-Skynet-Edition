@@ -6,6 +6,9 @@
 #define USE_WINDOWS_DWORD
 #endif
 
+#ifndef WIN32
+#include <time.h>
+#endif
 #include "i_system.h"
 #include "g_level.h"
 #include "c_console.h"
@@ -73,6 +76,26 @@ void gl_CalculateCPUSpeed ()
 			double CyclesPerSecond = (double)ClockCalibration *
 				(double)freq.QuadPart /
 				(double)((__int64)count2.QuadPart - (__int64)count1.QuadPart);
+			gl_SecondsPerCycle = 1.0 / CyclesPerSecond;
+			gl_MillisecPerCycle = 1000.0 / CyclesPerSecond;
+		}
+	#elif defined(__GNUG__) && (defined(__i386__) || defined(__x86_64__))
+		// Same as above with the system's monotonic clock.
+		timespec start, now;
+		long long ns;
+
+		clock_gettime(CLOCK_MONOTONIC, &start);
+		long long cycles = GetClockCycle();
+		do
+		{
+			clock_gettime(CLOCK_MONOTONIC, &now);
+			ns = (long long)(now.tv_sec - start.tv_sec) * 1000000000 + (now.tv_nsec - start.tv_nsec);
+		} while (ns < 55000000);
+		cycles = GetClockCycle() - cycles;
+
+		if (cycles > 0)
+		{
+			double CyclesPerSecond = (double)cycles * 1e9 / (double)ns;
 			gl_SecondsPerCycle = 1.0 / CyclesPerSecond;
 			gl_MillisecPerCycle = 1000.0 / CyclesPerSecond;
 		}
@@ -159,10 +182,14 @@ static void AppendLightStats(FString &out)
 ADD_STAT(rendertimes)
 {
 	static FString buff;
-	static int lasttime=0;
-	int t=I_FPSTime();
-	if (t-lasttime>1000) 
+	static unsigned int lasttime=0;
+	static bool first = true;
+	// This must be unsigned. On Windows I_FPSTime is the time since the system was started,
+	// which doesn't fit into an int after 24.8 days and made this stay empty forever.
+	unsigned int t=I_FPSTime();
+	if (first || t-lasttime>1000) 
 	{
+		first = false;
 		buff.Truncate(0);
 		AppendRenderTimes(buff);
 		lasttime=t;
