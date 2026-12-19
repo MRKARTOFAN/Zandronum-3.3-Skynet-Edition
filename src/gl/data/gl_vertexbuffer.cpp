@@ -271,13 +271,18 @@ void FFlatVertexBuffer::CreateFlatVBO()
 //
 //==========================================================================
 
+EXTERN_CVAR (Bool, gl_finishbeforeswap)
+
 void FFlatVertexBuffer::MapVBO()
 {
 	if (map == NULL)
 	{
 		glBindBuffer(GL_ARRAY_BUFFER, vbo_id);
+		// This changes vertices in place, which the GPU may still need for the last
+		// frame if it isn't waited for before the buffer swap. Then the driver must
+		// take care of that, so it can't be unsynchronized.
 		map = (FFlatVertex*)glMapBufferRange(GL_ARRAY_BUFFER, 0, vbo_shadowdata.Size() * sizeof(FFlatVertex), 
-			GL_MAP_WRITE_BIT|GL_MAP_FLUSH_EXPLICIT_BIT|GL_MAP_UNSYNCHRONIZED_BIT);
+			GL_MAP_WRITE_BIT|GL_MAP_FLUSH_EXPLICIT_BIT|(gl_finishbeforeswap ? GL_MAP_UNSYNCHRONIZED_BIT : 0));
 	}
 }
 

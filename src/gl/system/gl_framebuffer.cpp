@@ -69,6 +69,12 @@ EXTERN_CVAR (Float, vid_brightness)
 EXTERN_CVAR (Float, vid_contrast)
 EXTERN_CVAR (Bool, vid_vsync)
 
+// Waiting for the GPU to finish before each buffer swap means that the CPU and the GPU
+// never work at the same time, so a frame takes the CPU time plus the GPU time.
+// Without it the CPU can already work on the next frame. The driver may then queue
+// a frame, which can add a little input lag, so this can be turned back on.
+CVAR (Bool, gl_finishbeforeswap, false, CVAR_ARCHIVE|CVAR_GLOBALCONFIG)
+
 CVAR(Bool, gl_aalines, false, CVAR_ARCHIVE)
 
 FGLRenderer *GLRenderer;
@@ -225,7 +231,7 @@ void OpenGLFrameBuffer::Swap()
 {
 	Finish.Reset();
 	Finish.Clock();
-	glFinish();
+	if (gl_finishbeforeswap) glFinish();
 	if (needsetgamma) 
 	{
 		//DoSetGamma();
