@@ -435,8 +435,9 @@ size_t ADynamicLight::PointerSubstitution (DObject *old, DObject *notOld)
 //
 //=============================================================================
 static FreeList<FLightNode> freelist;
+int gl_numadditivelightnodes;
 
-FLightNode * AddLightNode(FLightNode ** thread, void * linkto, ADynamicLight * light, FLightNode *& nextnode)
+FLightNode * AddLightNode(FLightNode ** thread, void * linkto, ADynamicLight * light, FLightNode *& nextnode, bool additive)
 {
 	FLightNode * node;
 
@@ -458,6 +459,8 @@ FLightNode * AddLightNode(FLightNode ** thread, void * linkto, ADynamicLight * l
 	
 	node->targ = linkto;
 	node->lightsource = light; 
+	node->additive = additive;
+	if (additive) gl_numadditivelightnodes++;
 
 	node->prevTarget = &nextnode; 
 	node->nextTarget = nextnode;
@@ -495,6 +498,8 @@ static FLightNode * DeleteLightNode(FLightNode * node)
 		*node->prevLight = node->nextLight;
 		if (node->nextLight) node->nextLight->prevLight=node->prevLight;
 		
+		if (node->additive) gl_numadditivelightnodes--;
+
 		// Return this node to the freelist
 		tn=node->nextTarget;
 		freelist.Release(node);
@@ -548,7 +553,7 @@ void ADynamicLight::CollectWithinRadius(subsector_t *subSec, float radius)
 
 	subSec->validcount = ::validcount;
 
-	touching_subsectors = AddLightNode(&subSec->lighthead[additive], subSec, this, touching_subsectors);
+	touching_subsectors = AddLightNode(&subSec->lighthead[additive], subSec, this, touching_subsectors, additive);
 
 	for (unsigned int i = 0; i < subSec->numlines; i++)
 	{
@@ -561,7 +566,7 @@ void ADynamicLight::CollectWithinRadius(subsector_t *subSec, float radius)
 			{
 				seg->linedef->validcount=validcount;
 				touching_sides = AddLightNode(&seg->sidedef->lighthead[additive], 
-											  seg->sidedef, this, touching_sides);
+											  seg->sidedef, this, touching_sides, additive);
 			}
 		}
 

@@ -65,14 +65,16 @@ EXTERN_CVAR(Bool, gl_seamless)
 // Sets up the texture coordinates for one light to be rendered
 //
 //==========================================================================
-bool GLWall::PrepareLight(texcoord * tcs, ADynamicLight * light)
+bool GLWall::PrepareLight(texcoord * tcs, ADynamicLight * light, const Plane *lightplane)
 {
 	float vtx[]={glseg.x1,zbottom[0],glseg.y1, glseg.x1,ztop[0],glseg.y1, glseg.x2,ztop[1],glseg.y2, glseg.x2,zbottom[1],glseg.y2};
 	Plane p;
 	Vector nearPt, up, right;
 	float scale;
 
-	p.Init(vtx,4);
+	// The plane is the same for all lights of this wall, so the light pass passes it in.
+	if (lightplane != NULL) p = *lightplane;
+	else p.Init(vtx,4);
 
 	if (!p.ValidNormal()) 
 	{
@@ -223,7 +225,7 @@ void GLWall::SetupLights()
 //
 //==========================================================================
 
-void GLWall::RenderWall(int textured, float * color2, ADynamicLight * light)
+void GLWall::RenderWall(int textured, float * color2, ADynamicLight * light, const Plane *lightplane)
 {
 	texcoord tcs[4];
 	bool glowing;
@@ -239,7 +241,7 @@ void GLWall::RenderWall(int textured, float * color2, ADynamicLight * light)
 	}
 	else
 	{
-		if (!PrepareLight(tcs, light)) return;
+		if (!PrepareLight(tcs, light, lightplane)) return;
 		glowing = false;
 	}
 
@@ -536,35 +538,29 @@ void GLWall::Draw(int pass)
 
 	case GLPASS_LIGHT:
 	case GLPASS_LIGHT_ADDITIVE:
-		if (seg->sidedef == NULL)
-		{
-			node = NULL;
-		}
-		else if (!(seg->sidedef->Flags & WALLF_POLYOBJ))
-		{
-			// Iterate through all dynamic lights which touch this wall and render them
-			node = seg->sidedef->lighthead[pass==GLPASS_LIGHT_ADDITIVE];
-		}
-		else if (sub)
-		{
-			// To avoid constant rechecking for polyobjects use the subsector's lightlist instead
-			node = sub->lighthead[pass==GLPASS_LIGHT_ADDITIVE];
-		}
-		else node = NULL;
+		// Iterate through all dynamic lights which touch this wall and render them.
+		// For polyobjects this is the subsector's list. PutWall stored it.
+		node = dlightlist[pass==GLPASS_LIGHT_ADDITIVE];
 		if (node == NULL) break;
 
 		// black fog is diminishing light and should affect lights less than the rest!
 		if (!(flags&GLWF_FOGGY)) gl_SetFog((255+lightlevel)>>1, 0, NULL, false);
 		else gl_SetFog(lightlevel, 0, &Colormap, true);	
 
-		while (node)
 		{
-			if (!(node->lightsource->flags2&MF2_DORMANT))
+			float vtx[]={glseg.x1,zbottom[0],glseg.y1, glseg.x1,ztop[0],glseg.y1, glseg.x2,ztop[1],glseg.y2, glseg.x2,zbottom[1],glseg.y2};
+			Plane lightplane;
+			lightplane.Init(vtx,4);
+
+			while (node)
 			{
-				iter_dlight++;
-				RenderWall(1, NULL, node->lightsource);
+				if (!(node->lightsource->flags2&MF2_DORMANT))
+				{
+					iter_dlight++;
+					RenderWall(1, NULL, node->lightsource, &lightplane);
+				}
+				node = node->nextLight;
 			}
-			node = node->nextLight;
 		}
 		break;
 

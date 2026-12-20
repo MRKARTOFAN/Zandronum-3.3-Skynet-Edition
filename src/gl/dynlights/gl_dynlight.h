@@ -56,7 +56,11 @@ struct FLightNode
 		subsector_t * targSubsector;
 		void * targ;
 	};
+	bool additive;	// linked into a lighthead[1] list
 };
+
+// Number of light nodes in all lighthead[1] (additive) lists.
+extern int gl_numadditivelightnodes;
 
 
 //
@@ -188,6 +192,19 @@ struct FDynLightData
 
 bool gl_GetLight(Plane & p, ADynamicLight * light, int desaturation, bool checkside, bool forceadditive, FDynLightData &data);
 bool gl_SetupLight(Plane & p, ADynamicLight * light, Vector & nearPt, Vector & up, Vector & right, float & scale, int desaturation, bool checkside=true, bool forceadditive=true);
+
+// What gl_SetupLight calculates. A flat's light pass needs this for each of its
+// subsectors, but the result only depends on the plane and the light.
+struct FLightSetup
+{
+	Vector nearPt, up, right;
+	float scale;
+	float r, g, b;
+	int blendequation;
+
+	void Apply() const;
+};
+bool gl_CalcLight(Plane & p, ADynamicLight * light, FLightSetup &out, int desaturation, bool checkside, bool forceadditive);
 bool gl_SetupLightTexture();
 
 

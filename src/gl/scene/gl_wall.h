@@ -22,6 +22,8 @@ struct FTexCoordInfo;
 struct FPortal;
 struct FPlaneTextureMatrix;
 struct FBatchKey;
+class Plane;
+struct FLightNode;
 
 
 enum WallTypes
@@ -150,6 +152,7 @@ public:
 public:
 	seg_t * seg;			// this gives the easiest access to all other structs involved
 	subsector_t * sub;		// For polyobjects
+	FLightNode * dlightlist[2];	// for the light passes, set when the wall is put into a light list
 private:
 
 	void CheckGlowing();
@@ -157,8 +160,8 @@ private:
 	void CheckTexturePosition();
 
 	void SetupLights();
-	bool PrepareLight(texcoord * tcs, ADynamicLight * light);
-	void RenderWall(int textured, float * color2, ADynamicLight * light=NULL);
+	bool PrepareLight(texcoord * tcs, ADynamicLight * light, const Plane *lightplane);
+	void RenderWall(int textured, float * color2, ADynamicLight * light=NULL, const Plane *lightplane=NULL);
 	void RenderGlowingPoly(int textured, ADynamicLight * light=NULL);
 	int Intersection(FloatRect * rc,GLWall * result);
 

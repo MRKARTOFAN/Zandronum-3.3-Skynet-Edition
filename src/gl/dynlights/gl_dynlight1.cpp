@@ -171,6 +171,29 @@ bool gl_GetLight(Plane & p, ADynamicLight * light,
 bool gl_SetupLight(Plane & p, ADynamicLight * light, Vector & nearPt, Vector & up, Vector & right, 
 				   float & scale, int desaturation, bool checkside, bool forceadditive)
 {
+	FLightSetup setup;
+	if (!gl_CalcLight(p, light, setup, desaturation, checkside, forceadditive)) return false;
+	nearPt = setup.nearPt;
+	up = setup.up;
+	right = setup.right;
+	scale = setup.scale;
+	setup.Apply();
+	return true;
+}
+
+void FLightSetup::Apply() const
+{
+	gl_RenderState.BlendEquation(blendequation);
+	gl_Batch.Color(r,g,b);
+}
+
+bool gl_CalcLight(Plane & p, ADynamicLight * light, FLightSetup &out, int desaturation, bool checkside, bool forceadditive)
+{
+	Vector &nearPt = out.nearPt;
+	Vector &up = out.up;
+	Vector &right = out.right;
+	float &scale = out.scale;
+
 	// [AK] Take care of gl_lights_size and ZADF_FORCE_VIDEO_DEFAULTS.
 	OVERRIDE_LIGHTS_SIZE_IF_NECESSARY
 
@@ -220,7 +243,7 @@ bool gl_SetupLight(Plane & p, ADynamicLight * light, Vector & nearPt, Vector & u
 	{
 		Vector v;
 		
-		gl_RenderState.BlendEquation(GL_FUNC_REVERSE_SUBTRACT);
+		out.blendequation = GL_FUNC_REVERSE_SUBTRACT;
 		v.Set(r, g, b);
 		r = v.Length() - r;
 		g = v.Length() - g;
@@ -228,7 +251,7 @@ bool gl_SetupLight(Plane & p, ADynamicLight * light, Vector & nearPt, Vector & u
 	}
 	else
 	{
-		gl_RenderState.BlendEquation(GL_FUNC_ADD);
+		out.blendequation = GL_FUNC_ADD;
 	}
 	if (desaturation>0)
 	{
@@ -238,7 +261,9 @@ bool gl_SetupLight(Plane & p, ADynamicLight * light, Vector & nearPt, Vector & u
 		g= (g*(32-desaturation)+ gray*desaturation)/32;
 		b= (b*(32-desaturation)+ gray*desaturation)/32;
 	}
-	gl_Batch.Color(r,g,b);
+	out.r = r;
+	out.g = g;
+	out.b = b;
 	return true;
 }
 

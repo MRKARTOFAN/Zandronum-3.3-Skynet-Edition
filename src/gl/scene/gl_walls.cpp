@@ -181,6 +181,16 @@ void GLWall::PutWall(bool translucent)
 
 		masked = passflag[type]==1? false : (light && type!=RENDERWALL_FFBLOCK) || (gltexture && gltexture->isMasked());
 
+		// The light passes need the light lists (the additive pass draws all
+		// non-translucent lists). The sidedef is in the cache right now.
+		for (int i = 0; i < 2; i++)
+		{
+			if (seg->sidedef == NULL) dlightlist[i] = NULL;
+			else if (!(seg->sidedef->Flags & WALLF_POLYOBJ)) dlightlist[i] = seg->sidedef->lighthead[i];
+			else if (sub) dlightlist[i] = sub->lighthead[i]; // polyobjects use the subsector's list
+			else dlightlist[i] = NULL;
+		}
+
 		list = list_indices[light][masked][!!(flags&GLWF_FOGGY)];
 		if (list == GLDL_LIGHT)
 		{

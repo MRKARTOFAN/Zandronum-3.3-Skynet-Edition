@@ -185,11 +185,19 @@ struct FPlaneTextureMatrix
 //
 //==========================================================================
 
+// The light setups of the flat whose light pass is being drawn.
+struct FFlatLightCacheEntry
+{
+	ADynamicLight *light;
+	bool valid;
+	FLightSetup setup;
+};
+static TArray<FFlatLightCacheEntry> FlatLightCache;
+
 void GLFlat::DrawSubsectorLights(subsector_t * sub, int pass)
 {
 	Plane p;
-	Vector nearPt, up, right, t1;
-	float scale;
+	Vector t1;
 	unsigned int k;
 	seg_t *v;
 
@@ -207,21 +215,45 @@ void GLFlat::DrawSubsectorLights(subsector_t * sub, int pass)
 		}
 		iter_dlightf++;
 
-		// we must do the side check here because gl_SetupLight needs the correct plane orientation
-		// which we don't have for Legacy-style 3D-floors
-		fixed_t planeh = plane.plane.ZatPoint(light->x, light->y);
-		if (gl_lights_checkside && ((planeh<light->z && ceiling) || (planeh>light->z && !ceiling)))
+		// Everything up to the texture coordinates only depends on the plane
+		// and the light, so it's only done once per flat for each light.
+		FFlatLightCacheEntry *entry = NULL;
+		for (unsigned int c = 0; c < FlatLightCache.Size(); c++)
 		{
-			node=node->nextLight;
-			continue;
+			if (FlatLightCache[c].light == light)
+			{
+				entry = &FlatLightCache[c];
+				break;
+			}
 		}
+		if (entry == NULL)
+		{
+			entry = &FlatLightCache[FlatLightCache.Reserve(1)];
+			entry->light = light;
 
-		p.Set(plane.plane);
-		if (!gl_SetupLight(p, light, nearPt, up, right, scale, Colormap.colormap, false, foggy)) 
+			// we must do the side check here because gl_SetupLight needs the correct plane orientation
+			// which we don't have for Legacy-style 3D-floors
+			fixed_t planeh = plane.plane.ZatPoint(light->x, light->y);
+			if (gl_lights_checkside && ((planeh<light->z && ceiling) || (planeh>light->z && !ceiling)))
+			{
+				entry->valid = false;
+			}
+			else
+			{
+				p.Set(plane.plane);
+				entry->valid = gl_CalcLight(p, light, entry->setup, Colormap.colormap, false, foggy);
+			}
+		}
+		if (!entry->valid)
 		{
 			node=node->nextLight;
 			continue;
 		}
+		entry->setup.Apply();
+		Vector nearPt = entry->setup.nearPt;
+		Vector up = entry->setup.up;
+		Vector right = entry->setup.right;
+		const float scale = entry->setup.scale;
 
 		// Calculate everything first so that the light can be skipped if it doesn't
 		// touch this polygon. That's the same check as for walls in GLWall::PrepareLight.
@@ -570,6 +602,11 @@ void GLFlat::Draw(int pass)
 		if (!foggy)	gl_SetFog((255+lightlevel)>>1, 0, &Colormap, false);
 		else gl_SetFog(lightlevel, 0, &Colormap, true);	
 
+		// The additive pass goes through all flats. Without additive lights
+		// there is nothing to find in their subsectors' lists.
+		if (pass == GLPASS_LIGHT_ADDITIVE && gl_numadditivelightnodes == 0) break;
+
+		FlatLightCache.Clear();
 		if (sub)
 		{
 			DrawSubsectorLights(sub, pass);
