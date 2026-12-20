@@ -73,6 +73,8 @@ FRenderBatch::FRenderBatch()
 	mAttrKeyValid = false;
 	mLastKeyValid = false;
 	mLastType = 0;
+	mGroupSlot = NULL;
+	mGroupStartIndex = mGroupGeneration = mGroupFlushCount = mFlushCount = 0;
 
 	memset(&mCurrent, 0, sizeof(mCurrent));
 	mCurrent.color[0] = mCurrent.color[1] = mCurrent.color[2] = mCurrent.color[3] = 1.f;
@@ -131,6 +133,7 @@ void FRenderBatch::DeleteBuffers()
 void FRenderBatch::InvalidateCache()
 {
 	if (++mGeneration == 0) mGeneration = 1;
+	mGroupIndices.Clear();
 }
 
 //==========================================================================
@@ -337,6 +340,7 @@ void FRenderBatch::DoFlush()
 	const unsigned int vertexsize = mVertexCount * sizeof(FBatchVertex);
 	const unsigned int indexsize = mIndexCount * sizeof(unsigned int);
 
+	mFlushCount++;
 	BindArrays();
 
 	if (mIndexPos + indexsize > INDEX_BUFFER_SIZE)
@@ -440,8 +444,34 @@ bool FRenderBatch::BeginCachedPrimitive(int type, const FBatchKey &inkey, FBatch
 		ApplyBlendState();
 	}
 
-	// Add the current vertex attributes and the primitive type to the key.
-	// All subsectors of a flat use the same key so remember the last result.
+	const FBatchKey &key = FinishKey(inkey, type);
+
+	mPrimType = type;
+	if (slot.generation == mGeneration && slot.a == key.a && slot.b == key.b)
+	{
+		// Still in the buffer, so only the indices are needed.
+		AddIndices(slot.first, slot.count);
+		batch_cached++;
+		if (mIndexCount >= MAX_BATCH_INDICES) DoFlush();
+		return true;
+	}
+
+	if (mVertexCount == 0) PrepareVertexSpace();
+	mPrimStart = mVertexCount;
+	mCacheSlot = &slot;
+	mCacheKey = key;
+	return false;
+}
+
+//==========================================================================
+//
+// Adds the current vertex attributes and the primitive type to the key.
+// All subsectors of a flat use the same key so remember the last result.
+//
+//==========================================================================
+
+const FBatchKey &FRenderBatch::FinishKey(const FBatchKey &inkey, int type)
+{
 	if (!mAttrKeyValid)
 	{
 		mAttrKey = FBatchKey();
@@ -464,23 +494,68 @@ bool FRenderBatch::BeginCachedPrimitive(int type, const FBatchKey &inkey, FBatch
 		mLastType = type;
 		mLastKeyValid = true;
 	}
-	const FBatchKey &key = mLastOutKey;
+	return mLastOutKey;
+}
 
-	mPrimType = type;
+//==========================================================================
+//
+// Cached groups of primitives. A group's indices are stored as they are,
+// because they already point to the absolute vertex positions.
+//
+//==========================================================================
+
+enum { GROUP_TYPE = 0x7fffffff };	// not a real primitive type, keeps the keys apart
+
+bool FRenderBatch::BeginCachedGroup(const FBatchKey &inkey, FBatchCacheSlot &slot)
+{
+	mGroupSlot = NULL;
+	if (!mActive) return false;
+
+	if (!(mBlend == mAppliedBlend))
+	{
+		Flush();
+		ApplyBlendState();
+	}
+
+	const FBatchKey &key = FinishKey(inkey, GROUP_TYPE);
 	if (slot.generation == mGeneration && slot.a == key.a && slot.b == key.b)
 	{
-		// Still in the buffer, so only the indices are needed.
-		AddIndices(slot.first, slot.count);
+		const unsigned int count = slot.count;
+		if (mIndexCount + count > mIndices.Size()) mIndices.Reserve(MAX(4096u, mIndices.Size() + count));
+		memcpy(&mIndices[mIndexCount], &mGroupIndices[slot.first], count * sizeof(unsigned int));
+		mIndexCount += count;
+		batch_primitives++;
 		batch_cached++;
 		if (mIndexCount >= MAX_BATCH_INDICES) DoFlush();
 		return true;
 	}
 
-	if (mVertexCount == 0) PrepareVertexSpace();
-	mPrimStart = mVertexCount;
-	mCacheSlot = &slot;
-	mCacheKey = key;
+	// Record the group. It can only be stored if it ends up in one batch.
+	mGroupSlot = &slot;
+	mGroupKey = key;
+	mGroupStartIndex = mIndexCount;
+	mGroupGeneration = mGeneration;
+	mGroupFlushCount = mFlushCount;
 	return false;
+}
+
+void FRenderBatch::EndCachedGroup()
+{
+	FBatchCacheSlot *slot = mGroupSlot;
+	mGroupSlot = NULL;
+	if (slot == NULL) return;
+
+	if (mGeneration == mGroupGeneration && mFlushCount == mGroupFlushCount && mIndexCount > mGroupStartIndex)
+	{
+		const unsigned int count = mIndexCount - mGroupStartIndex;
+		const unsigned int first = mGroupIndices.Reserve(count);
+		memcpy(&mGroupIndices[first], &mIndices[mGroupStartIndex], count * sizeof(unsigned int));
+		slot->a = mGroupKey.a;
+		slot->b = mGroupKey.b;
+		slot->first = first;
+		slot->count = count;
+		slot->generation = mGeneration;
+	}
 }
 
 void FRenderBatch::EndPrimitive()

@@ -130,6 +130,9 @@ CVAR(Bool, gl_flatcache, true, CVAR_ARCHIVE|CVAR_GLOBALCONFIG)
 // workarounds for missing textures).
 static TArray<FBatchCacheSlot> FlatCacheSlots;
 
+// One slot for each sector's floor and ceiling when they are drawn as a whole.
+static TArray<FBatchCacheSlot> SectorCacheSlots;
+
 struct FPlaneTextureMatrix
 {
 	double uu, uv, u0;
@@ -360,6 +363,50 @@ void GLFlat::DrawSubsector(subsector_t * sub, const FPlaneTextureMatrix *matrix,
 //
 //==========================================================================
 
+//==========================================================================
+//
+// If all subsectors of the sector are visible, they are drawn as one cached
+// group. Then nothing needs to be done per subsector if the plane didn't change.
+// It must be exactly the subsectors that would be drawn anyway. Drawing hidden
+// ones would cover things that are drawn later, e.g. skies.
+//
+// Not with shader lights because they are set up per subsector.
+//
+//==========================================================================
+
+bool GLFlat::DrawWholeSector(int pass, bool istrans, const FPlaneTextureMatrix *matrix, const FBatchKey *flatkey)
+{
+	if (flatkey == NULL || pass == GLPASS_ALL || (renderflags & SSRF_RENDER3DPLANES)) return false;
+
+	if (!istrans)
+	{
+		// Translucent planes always draw all subsectors.
+		const BYTE *ssflags = &gl_drawinfo->ss_renderflags[0];
+		for (int i=0; i<sector->subsectorcount; i++)
+		{
+			if (!(ssflags[sector->subsectors[i] - subsectors] & renderflags)) return false;
+		}
+	}
+
+	if (SectorCacheSlots.Size() != (unsigned)numsectors * 2)
+	{
+		SectorCacheSlots.Resize(numsectors * 2);
+		memset(&SectorCacheSlots[0], 0, SectorCacheSlots.Size() * sizeof(FBatchCacheSlot));
+	}
+	FBatchCacheSlot &slot = SectorCacheSlots[sector->sectornum * 2 + (ceiling ? 1 : 0)];
+	if (gl_Batch.BeginCachedGroup(*flatkey, slot))
+	{
+		flatprimitives++;
+		return true;
+	}
+	for (int i=0; i<sector->subsectorcount; i++)
+	{
+		DrawSubsector(sector->subsectors[i], matrix);
+	}
+	gl_Batch.EndCachedGroup();
+	return true;
+}
+
 void GLFlat::DrawSubsectors(int pass, bool istrans, const FPlaneTextureMatrix *matrix)
 {
 	bool lightsapplied = false;
@@ -418,6 +465,10 @@ void GLFlat::DrawSubsectors(int pass, bool istrans, const FPlaneTextureMatrix *m
 				}
 				index += sub->numlines;
 			}
+		}
+		else if (DrawWholeSector(pass, istrans, matrix, pkey))
+		{
+			// done
 		}
 		else
 		{

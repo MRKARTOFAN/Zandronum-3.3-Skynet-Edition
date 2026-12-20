@@ -170,6 +170,16 @@ class FRenderBatch
 	int mLastType;
 	bool mLastKeyValid;
 
+	// Cached groups store their indices here. Like the vertices they are only valid
+	// for one generation.
+	TArray<unsigned int> mGroupIndices;
+	FBatchCacheSlot *mGroupSlot;
+	FBatchKey mGroupKey;
+	unsigned int mGroupStartIndex;
+	unsigned int mGroupGeneration;
+	unsigned int mGroupFlushCount;
+	unsigned int mFlushCount;
+
 	FBatchVertex mCurrent;			// the current vertex attributes
 	FBlendState mBlend;				// the requested state
 	FBlendState mAppliedBlend;		// the state that the driver knows about
@@ -182,6 +192,7 @@ class FRenderBatch
 	void GrowVertexArray();
 	void PrepareVertexSpace();
 	void AddIndices(unsigned int first, unsigned int count);
+	const FBatchKey &FinishKey(const FBatchKey &inkey, int type);
 
 public:
 	FRenderBatch();
@@ -214,6 +225,12 @@ public:
 	// gets stored in the slot. In that case every vertex must get TexCoord and
 	// Vertex, and the attributes must not be changed before EndPrimitive.
 	bool BeginCachedPrimitive(int type, const FBatchKey &key, FBatchCacheSlot &slot);
+
+	// The same for a group of primitives, e.g. all subsectors of a sector's floor.
+	// If this returns false, the caller adds the primitives with BeginPrimitive and
+	// EndPrimitive and then calls EndCachedGroup. The attributes must not change in between.
+	bool BeginCachedGroup(const FBatchKey &key, FBatchCacheSlot &slot);
+	void EndCachedGroup();
 
 	// Vertex attributes
 	void Color(float r, float g, float b, float a = 1.f);
