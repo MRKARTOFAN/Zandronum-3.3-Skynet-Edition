@@ -127,11 +127,20 @@ CVAR(Bool, gl_flatcache, true, CVAR_ARCHIVE|CVAR_GLOBALCONFIG)
 
 // One cache slot for each subsector's floor and ceiling, plus one each for
 // planes that don't belong to the subsector's own sector (3D floors and the
-// workarounds for missing textures).
+// workarounds for missing textures). Each of these exists three times because
+// with dynamic lights a plane is drawn twice per frame, by GLPASS_BASE and
+// GLPASS_TEXTURE, with different colors. With only one slot they would keep
+// replacing each other.
+enum { FLAT_SLOT_VARIANTS = 3, FLAT_SLOTS_PER_SUBSECTOR = 4 * FLAT_SLOT_VARIANTS };
 static TArray<FBatchCacheSlot> FlatCacheSlots;
 
-// One slot for each sector's floor and ceiling when they are drawn as a whole.
+// The same for each sector's floor and ceiling when they are drawn as a whole.
 static TArray<FBatchCacheSlot> SectorCacheSlots;
+
+static int FlatSlotVariant(int pass)
+{
+	return pass == GLPASS_BASE ? 1 : pass == GLPASS_TEXTURE ? 2 : 0;
+}
 
 struct FPlaneTextureMatrix
 {
@@ -331,7 +340,7 @@ void GLFlat::DrawSubsector(subsector_t * sub, const FPlaneTextureMatrix *matrix,
 	{
 		// The subsector is given by the slot. The vertices also depend on the plane,
 		// the texture matrix and the vertex attributes, which the batch adds itself.
-		FBatchCacheSlot &slot = FlatCacheSlots[(sub - subsectors) * 4 + slotkind];
+		FBatchCacheSlot &slot = FlatCacheSlots[(sub - subsectors) * FLAT_SLOTS_PER_SUBSECTOR + slotkind];
 		if (gl_Batch.BeginCachedPrimitive(GL_TRIANGLE_FAN, *flatkey, slot))
 		{
 			flatvertices += sub->numlines;
@@ -388,12 +397,12 @@ bool GLFlat::DrawWholeSector(int pass, bool istrans, const FPlaneTextureMatrix *
 		}
 	}
 
-	if (SectorCacheSlots.Size() != (unsigned)numsectors * 2)
+	if (SectorCacheSlots.Size() != (unsigned)numsectors * 2 * FLAT_SLOT_VARIANTS)
 	{
-		SectorCacheSlots.Resize(numsectors * 2);
+		SectorCacheSlots.Resize(numsectors * 2 * FLAT_SLOT_VARIANTS);
 		memset(&SectorCacheSlots[0], 0, SectorCacheSlots.Size() * sizeof(FBatchCacheSlot));
 	}
-	FBatchCacheSlot &slot = SectorCacheSlots[sector->sectornum * 2 + (ceiling ? 1 : 0)];
+	FBatchCacheSlot &slot = SectorCacheSlots[(sector->sectornum * 2 + (ceiling ? 1 : 0)) * FLAT_SLOT_VARIANTS + FlatSlotVariant(pass)];
 	if (gl_Batch.BeginCachedGroup(*flatkey, slot))
 	{
 		flatprimitives++;
@@ -416,9 +425,9 @@ void GLFlat::DrawSubsectors(int pass, bool istrans, const FPlaneTextureMatrix *m
 	const FBatchKey *pkey = NULL;
 	if (gl_flatcache && gl_Batch.IsActive())
 	{
-		if (FlatCacheSlots.Size() != (unsigned)numsubsectors * 4)
+		if (FlatCacheSlots.Size() != (unsigned)numsubsectors * FLAT_SLOTS_PER_SUBSECTOR)
 		{
-			FlatCacheSlots.Resize(numsubsectors * 4);
+			FlatCacheSlots.Resize(numsubsectors * FLAT_SLOTS_PER_SUBSECTOR);
 			memset(&FlatCacheSlots[0], 0, FlatCacheSlots.Size() * sizeof(FBatchCacheSlot));
 		}
 		flatkey.Add(plane.plane.a);
@@ -435,8 +444,8 @@ void GLFlat::DrawSubsectors(int pass, bool istrans, const FPlaneTextureMatrix *m
 		else flatkey.Add(0x5ca1ab1eU);
 		pkey = &flatkey;
 	}
-	const int ownslot = ceiling ? 1 : 0;
-	const int otherslot = ownslot + 2;
+	const int ownslot = (ceiling ? 1 : 0) * FLAT_SLOT_VARIANTS + FlatSlotVariant(pass);
+	const int otherslot = ownslot + 2 * FLAT_SLOT_VARIANTS;
 
 	gl_RenderState.Apply();
 	if (sub)
