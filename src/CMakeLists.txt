@@ -304,6 +304,10 @@ if( NOT NO_GL )
 	
 	set( ZDOOM_LIBS ${ZDOOM_LIBS} ${OPENGL_LIBRARIES} )
 	include_directories( ${OPENGL_INCLUDE_DIR} )
+
+	# The renderer's setup thread (gl_bsp.cpp) uses std::thread.
+	find_package( Threads )
+	set( ZDOOM_LIBS ${ZDOOM_LIBS} ${CMAKE_THREAD_LIBS_INIT} )
 endif( NOT NO_GL )
 
 # Decide on the name of the FMOD library we want to use.

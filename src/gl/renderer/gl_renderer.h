@@ -145,7 +145,7 @@ typedef enum
 		area_default
 } area_t;
 
-extern area_t			in_area;
+extern thread_local area_t	in_area;	// per thread, see gl_bsp.cpp
 
 
 sector_t * gl_FakeFlat(sector_t * sec, sector_t * dest, area_t in_area, bool back);

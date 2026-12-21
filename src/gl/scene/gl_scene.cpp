@@ -104,7 +104,7 @@ EXTERN_CVAR (Bool, cl_oldfreelooklimit)
 extern int viewpitch;
  
 DWORD			gl_fixedcolormap;
-area_t			in_area;
+thread_local area_t	in_area;
 TArray<BYTE> currentmapsection;
 
 void gl_ParseDefs();

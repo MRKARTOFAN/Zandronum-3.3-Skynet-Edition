@@ -53,6 +53,21 @@
 #include "gl/scene/gl_wall.h"
 #include "gl/utility/gl_clock.h"
 
+#include <thread>
+#include <mutex>
+#include <condition_variable>
+#include <atomic>
+#include <chrono>
+#include <exception>
+#if defined(_M_IX86) || defined(_M_X64) || defined(__i386__) || defined(__x86_64__)
+#include <emmintrin.h>
+#define SETUP_X86
+#endif
+#ifdef HAVE_FPU_CONTROL
+#include <fpu_control.h>
+#endif
+#include <float.h>
+
 EXTERN_CVAR(Bool, gl_render_segs)
 
 Clipper clipper;
@@ -64,6 +79,75 @@ CVAR(Bool, gl_render_walls, true, CVAR_DEBUGONLY)
 CVAR(Bool, gl_render_flats, true, CVAR_DEBUGONLY)
 
 
+//==========================================================================
+//
+// The walk's own bookkeeping. These used to be marks in the map structures
+// (vertex_t::viewangle, line_t::validcount, the SSRF_PROCESSED bit of
+// sectorrenderflags), but the setup thread reads those structures while
+// the walk runs, and every write to them takes the cache line away from
+// the other core. The values are the same as before.
+//
+//==========================================================================
+
+struct FWalkClipAngle
+{
+	angle_t angle;
+	int time;
+};
+static TArray<FWalkClipAngle> WalkClipAngles;	// per vertex, like vertex_t::GetClipAngle
+static TArray<int> WalkLineValid;				// per line, like line_t::validcount
+static TArray<unsigned> WalkSectorDone;			// per sector: walk number when its flats were processed
+static unsigned walknumber;
+static GLPortal *walkportal;					// GLRenderer->mCurrentPortal
+static FFlatVertexBuffer *walkvbo;				// GLRenderer->mVBO
+
+static void StartWalk()
+{
+	if (WalkClipAngles.Size() != (unsigned)numvertexes)
+	{
+		WalkClipAngles.Resize(numvertexes);
+		if (numvertexes > 0) memset(&WalkClipAngles[0], 0, numvertexes * sizeof(FWalkClipAngle));
+	}
+	if (WalkLineValid.Size() != (unsigned)numlines)
+	{
+		WalkLineValid.Resize(numlines);
+		if (numlines > 0) memset(&WalkLineValid[0], 0, numlines * sizeof(int));
+	}
+	if (WalkSectorDone.Size() != (unsigned)numsectors)
+	{
+		WalkSectorDone.Resize(numsectors);
+		if (numsectors > 0) memset(&WalkSectorDone[0], 0, numsectors * sizeof(unsigned));
+		walknumber = 0;
+	}
+	if (++walknumber == 0)
+	{
+		memset(&WalkSectorDone[0], 0, numsectors * sizeof(unsigned));
+		walknumber = 1;
+	}
+	walkportal = GLRenderer->mCurrentPortal;
+	walkvbo = GLRenderer->mVBO;
+}
+
+static inline angle_t WalkClipAngle(vertex_t *v)
+{
+	if (v >= vertexes && v < vertexes + numvertexes)
+	{
+		FWalkClipAngle &c = WalkClipAngles[unsigned(v - vertexes)];
+		if (c.time != Clipper::anglecache)
+		{
+			c.time = Clipper::anglecache;
+			c.angle = R_PointToPseudoAngle(viewx, viewy, v->x, v->y);
+		}
+		return c.angle;
+	}
+	return v->GetClipAngle();	// polyobject vertices
+}
+
+static inline int &LineValid(line_t *line)
+{
+	return WalkLineValid[unsigned(line - lines)];
+}
+
 static void UnclipSubsector(subsector_t *sub)
 {
 	int count = sub->numlines;
@@ -71,8 +155,8 @@ static void UnclipSubsector(subsector_t *sub)
 
 	while (count--)
 	{
-		angle_t startAngle = seg->v2->GetClipAngle();
-		angle_t endAngle = seg->v1->GetClipAngle();
+		angle_t startAngle = WalkClipAngle(seg->v2);
+		angle_t endAngle = WalkClipAngle(seg->v1);
 
 		// Back side, i.e. backface culling	- read: endAngle >= startAngle!
 		if (startAngle-endAngle >= ANGLE_180)  
@@ -94,6 +178,439 @@ static void UnclipSubsector(subsector_t *sub)
 // making these 2 variables global instead of passing them as function parameters is faster.
 static subsector_t *currentsubsector;
 static sector_t *currentsector;
+static sector_t *currentrealsector;	// the sector currentsector was made from
+static area_t currentarea;			// the area currentsector was made with
+
+//==========================================================================
+//
+// Setup thread
+//
+// The BSP walk and the clipper must run in order on one thread, but the
+// walls, flats and sprites it finds only need their own data. With
+// gl_setupthread they are handed to a second thread as jobs and made
+// there while this thread keeps walking. The jobs are run strictly in
+// the order they were made, by one thread at a time, so the draw lists
+// come out exactly as they do without the thread.
+//
+// Things the jobs must not depend on, because the walk changes them:
+// - in_area: it's per thread and each job carries the value it had.
+// - the fake sectors: they live on the walker's stack, so each job says
+//   how to make them again (sector + area).
+// - portal lists: sector stack portals are added by jobs too, so all
+//   portals are made in the original order.
+//
+//==========================================================================
+
+CVAR(Bool, gl_setupthread, true, CVAR_ARCHIVE|CVAR_GLOBALCONFIG)
+
+struct FSetupJob
+{
+	enum
+	{
+		Wall,
+		Flats,
+		Sprites,
+		Particles,
+		StackPortal
+	};
+	enum
+	{
+		BackNone,		// no back sector
+		BackFront,		// the back sector is the front sector
+		BackDirect,		// use 'back' as it is
+		BackFake		// make it with gl_FakeFlat(back, area, true)
+	};
+
+	BYTE type;
+	BYTE frontfake;		// front must be made with gl_FakeFlat(front, frontarea, false)
+	BYTE frontarea;
+	BYTE backtype;
+	BYTE backarea;
+	BYTE viewarea;		// in_area when the job was made
+	subsector_t *sub;
+	sector_t *front;
+	sector_t *back;
+	void *data;			// seg_t or FPortal
+};
+
+static inline void SetupPause()
+{
+#ifdef SETUP_X86
+	_mm_pause();
+#else
+	std::this_thread::yield();
+#endif
+}
+
+class FSetupThread
+{
+	enum
+	{
+		CHUNKBITS = 12,
+		CHUNKSIZE = 1 << CHUNKBITS,
+		MAXCHUNKS = 4096,			// 16 million jobs per scene
+		SPINMICROSECONDS = 300,		// how long the thread waits for the next scene before it sleeps
+		PUBLISHGROUP = 16			// jobs per store to mPublished
+	};
+	enum
+	{
+		OwnerNone,		// scene open, nobody runs its jobs yet
+		OwnerWorker,
+		OwnerMain,
+		OwnerClosed		// no scene
+	};
+
+	// The thread's buffers for fake sectors.
+	struct FContext
+	{
+		sector_t frontbuf;
+		sector_t backbuf;
+	};
+
+	// The walker writes mCount for every job and the setup thread keeps
+	// reading mPublished, so they must not share a cache line with each
+	// other or with anything else.
+	char mPad0[64];
+	unsigned mCount;			// jobs made in this scene (walker only)
+	unsigned mUnpublished;		// jobs made but not published yet (walker only)
+	char mPad1[64];
+	std::atomic<unsigned> mPublished;
+	char mPad2[64];
+	std::atomic<bool> mFinished;
+	std::atomic<bool> mWorkerDone;
+	std::atomic<int> mOwner;
+	std::atomic<unsigned> mScene;
+	char mPad3[64];
+	std::exception_ptr mError;	// thrown by a job on the worker
+	FSetupJob *mChunks[MAXCHUNKS];
+
+	std::mutex mMutex;
+	std::condition_variable mWake;
+	bool mSleeping;
+	bool mPrewake;
+
+	std::thread *mThread;
+	FContext mWorkerContext;
+	FContext mMainContext;
+
+	unsigned mMXCSR;
+
+	FSetupJob &Job(unsigned i)
+	{
+		return mChunks[i >> CHUNKBITS][i & (CHUNKSIZE - 1)];
+	}
+
+	void Run(const FSetupJob &job, FContext &ctx)
+	{
+		in_area = (area_t)job.viewarea;
+
+		sector_t *front = job.front;
+		if (job.frontfake) front = gl_FakeFlat(job.front, &ctx.frontbuf, (area_t)job.frontarea, false);
+
+		switch (job.type)
+		{
+		case FSetupJob::Wall:
+		{
+			sector_t *back;
+			switch (job.backtype)
+			{
+			default:
+			case FSetupJob::BackNone:	back = NULL; break;
+			case FSetupJob::BackFront:	back = front; break;
+			case FSetupJob::BackDirect:	back = job.back; break;
+			case FSetupJob::BackFake:	back = gl_FakeFlat(job.back, &ctx.backbuf, (area_t)job.backarea, true); break;
+			}
+			GLWall wall;
+			wall.sub = job.sub;
+			wall.Process((seg_t *)job.data, front, back);
+			break;
+		}
+
+		case FSetupJob::Flats:
+			GLRenderer->ProcessSector(front);
+			break;
+
+		case FSetupJob::Sprites:
+			for (AActor * thing = job.sub->sector->thinglist; thing; thing = thing->snext)
+			{
+				GLRenderer->ProcessSprite(thing, front);
+			}
+			break;
+
+		case FSetupJob::Particles:
+			for (WORD i = ParticlesInSubsec[DWORD(job.sub-subsectors)]; i != NO_PARTICLE; i = Particles[i].snext)
+			{
+				GLRenderer->ProcessParticle(&Particles[i], front);
+			}
+			break;
+
+		case FSetupJob::StackPortal:
+			((FPortal *)job.data)->GetGLPortal()->AddSubsector(job.sub);
+			break;
+		}
+	}
+
+	// Runs the jobs of the current scene until the walker has finished it.
+	void RunScene(FContext &ctx)
+	{
+		unsigned done = 0;
+		for (;;)
+		{
+			unsigned count = mPublished.load(std::memory_order_acquire);
+			if (done < count)
+			{
+				do Run(Job(done++), ctx); while (done < count);
+			}
+			else if (mFinished.load(std::memory_order_acquire))
+			{
+				// everything was published before mFinished was set
+				if (done == mPublished.load(std::memory_order_acquire)) return;
+			}
+			else SetupPause();
+		}
+	}
+
+	void WorkerLoop()
+	{
+#ifdef SETUP_X86
+		_mm_setcsr(mMXCSR);
+#endif
+		// same x87 precision as the main thread (see D_DoomMain)
+#if defined(_FPU_GETCW) && defined(_FPU_EXTENDED) && defined(_FPU_DOUBLE)
+		{
+			int cw;
+			_FPU_GETCW(cw);
+			cw = (cw & ~_FPU_EXTENDED) | _FPU_DOUBLE;
+			_FPU_SETCW(cw);
+		}
+#elif defined(_PC_53) && !defined(_WIN64)
+		_control87(_PC_53, _MCW_PC);
+#endif
+
+		unsigned lastscene = 0;
+		for (;;)
+		{
+			// Wait for a new scene: spin for a short time, then sleep.
+			if (mScene.load(std::memory_order_acquire) == lastscene)
+			{
+				auto start = std::chrono::steady_clock::now();
+				int spins = 0;
+				while (mScene.load(std::memory_order_acquire) == lastscene)
+				{
+					SetupPause();
+					if (++spins == 256)
+					{
+						spins = 0;
+						if (std::chrono::steady_clock::now() - start > std::chrono::microseconds(SPINMICROSECONDS))
+						{
+							std::unique_lock<std::mutex> lock(mMutex);
+							mSleeping = true;
+							while (mScene.load(std::memory_order_acquire) == lastscene && !mPrewake) mWake.wait(lock);
+							mSleeping = false;
+							mPrewake = false;
+							start = std::chrono::steady_clock::now();
+						}
+					}
+				}
+			}
+			lastscene = mScene.load(std::memory_order_acquire);
+
+			int expected = OwnerNone;
+			if (!mOwner.compare_exchange_strong(expected, OwnerWorker, std::memory_order_acq_rel)) continue;	// the walker ran it itself
+			lastscene = mScene.load(std::memory_order_acquire);
+
+			try
+			{
+				RunScene(mWorkerContext);
+			}
+			catch (...)
+			{
+				// Hand the error to the walker. It throws it after the scene.
+				mError = std::current_exception();
+			}
+			mWorkerDone.store(true, std::memory_order_release);
+		}
+	}
+
+	FSetupThread()
+	{
+		memset(mChunks, 0, sizeof(mChunks));
+		mCount = 0;
+		mUnpublished = 0;
+		mPublished.store(0);
+		mFinished.store(true);
+		mWorkerDone.store(true);
+		mOwner.store(OwnerClosed);
+		mScene.store(0);
+		mSleeping = false;
+		mPrewake = false;
+#ifdef SETUP_X86
+		mMXCSR = _mm_getcsr();
+#else
+		mMXCSR = 0;
+#endif
+		mThread = new std::thread(&FSetupThread::WorkerLoop, this);
+		// The thread lives until the program ends. It's never joined, so
+		// neither this object nor the thread object may ever be destroyed.
+		mThread->detach();
+	}
+
+public:
+	static bool Usable();
+
+	FSetupJob &NewJob(int type, subsector_t *sub, sector_t *realsector, sector_t *fakesector, area_t area, void *data)
+	{
+		unsigned i = mCount;
+		FSetupJob *&chunk = mChunks[i >> CHUNKBITS];
+		if (chunk == NULL) chunk = new FSetupJob[CHUNKSIZE];
+		FSetupJob &job = chunk[i & (CHUNKSIZE - 1)];
+		job.type = (BYTE)type;
+		job.sub = sub;
+		job.front = realsector;
+		job.frontfake = fakesector != realsector;
+		job.frontarea = (BYTE)area;
+		job.backtype = FSetupJob::BackNone;
+		job.backarea = 0;
+		job.back = NULL;
+		job.viewarea = (BYTE)in_area;
+		job.data = data;
+		return job;
+	}
+
+	// Makes the jobs of NewJob visible to the setup thread. This is done in
+	// small groups, because every store to mPublished takes the cache line
+	// away from the setup thread.
+	void Publish()
+	{
+		++mCount;
+		if (++mUnpublished == PUBLISHGROUP)
+		{
+			mUnpublished = 0;
+			mPublished.store(mCount, std::memory_order_release);
+		}
+	}
+
+	// The walk calls this when a scene looks like it's going to be big
+	// enough for the thread, so the thread is awake when the jobs come.
+	void PreWake()
+	{
+		std::lock_guard<std::mutex> lock(mMutex);
+		if (mSleeping)
+		{
+			mPrewake = true;
+			mWake.notify_one();
+		}
+	}
+
+	void BeginScene()
+	{
+		mCount = 0;
+		mUnpublished = 0;
+		mPublished.store(0, std::memory_order_relaxed);
+		mFinished.store(false, std::memory_order_relaxed);
+		mWorkerDone.store(false, std::memory_order_relaxed);
+		mError = nullptr;
+		mOwner.store(OwnerNone, std::memory_order_release);
+		mScene.fetch_add(1, std::memory_order_acq_rel);
+		std::lock_guard<std::mutex> lock(mMutex);
+		if (mSleeping) mWake.notify_one();
+	}
+
+	// Waits until all jobs of the scene are done. If the setup thread hasn't
+	// started on them yet, they are run here.
+	void EndScene(bool aborting)
+	{
+		mPublished.store(mCount, std::memory_order_release);
+		mFinished.store(true, std::memory_order_release);
+		int expected = OwnerNone;
+		if (mOwner.compare_exchange_strong(expected, OwnerMain, std::memory_order_acq_rel))
+		{
+			if (!aborting)
+			{
+				area_t savedarea = in_area;
+				try
+				{
+					RunScene(mMainContext);
+				}
+				catch (...)
+				{
+					in_area = savedarea;
+					mOwner.store(OwnerClosed, std::memory_order_release);
+					throw;
+				}
+				in_area = savedarea;
+			}
+		}
+		else
+		{
+			int spins = 0;
+			while (!mWorkerDone.load(std::memory_order_acquire))
+			{
+				SetupPause();
+				if (++spins > 4096) std::this_thread::yield();
+			}
+		}
+		mOwner.store(OwnerClosed, std::memory_order_release);
+		if (mError && !aborting)
+		{
+			std::exception_ptr error = mError;
+			mError = nullptr;
+			std::rethrow_exception(error);
+		}
+	}
+};
+
+static FSetupThread *SetupThread;
+static bool setupthreaded;	// the jobs of the current scene go to the setup thread
+static bool setupcandidate;	// the current scene can switch to the setup thread
+static int inlinewalls;		// walls made by the walk itself in the current scene
+
+// Small scenes (most portal scenes, small rooms) are faster without the
+// thread, so every scene starts without it. When a scene has had this many
+// walls, the rest of its jobs go to the thread. The order of the jobs stays
+// the same.
+enum
+{
+	SETUP_WAKEWALLS = 64,
+	SETUP_STARTWALLS = 192
+};
+
+static inline void CheckSetupThread()
+{
+	if (setupcandidate && !setupthreaded)
+	{
+		++inlinewalls;
+		if (inlinewalls == SETUP_WAKEWALLS) SetupThread->PreWake();
+		else if (inlinewalls == SETUP_STARTWALLS)
+		{
+			SetupThread->BeginScene();
+			setupthreaded = true;
+		}
+	}
+}
+
+bool FSetupThread::Usable()
+{
+	if (!gl_setupthread) return false;
+	if (SetupThread == NULL)
+	{
+		static bool tried = false;
+		if (tried) return false;
+		tried = true;
+		if (std::thread::hardware_concurrency() < 2) return false;	// it would only slow down a single core
+		try
+		{
+			SetupThread = new FSetupThread;
+		}
+		catch (...)
+		{
+			SetupThread = NULL;
+			return false;
+		}
+	}
+	return true;
+}
+
 
 static void AddLine (seg_t *seg)
 {
@@ -108,14 +625,14 @@ static void AddLine (seg_t *seg)
 	sector_t * backsector = NULL;
 	sector_t bs;
 
-	if (GLRenderer->mCurrentPortal)
+	if (walkportal)
 	{
-		int clipres = GLRenderer->mCurrentPortal->ClipSeg(seg);
+		int clipres = walkportal->ClipSeg(seg);
 		if (clipres == GLPortal::PClip_InFront) return;
 	}
 
-	startAngle = seg->v2->GetClipAngle();
-	endAngle = seg->v1->GetClipAngle();
+	startAngle = WalkClipAngle(seg->v2);
+	endAngle = WalkClipAngle(seg->v1);
 
 	// Back side, i.e. backface culling	- read: endAngle >= startAngle!
 	if (startAngle-endAngle<ANGLE_180)  
@@ -139,7 +656,7 @@ static void AddLine (seg_t *seg)
 	{
 		return;
 	}
-	currentsubsector->flags |= SSECF_DRAWN;
+	if (!(currentsubsector->flags & SSECF_DRAWN)) currentsubsector->flags |= SSECF_DRAWN;
 
 	if (!seg->backsector)
 	{
@@ -153,7 +670,7 @@ static void AddLine (seg_t *seg)
 			if (!tex || tex->UseType==FTexture::TEX_Null) 
 			{
 				// nothing to do here!
-				seg->linedef->validcount=validcount;
+				LineValid(seg->linedef)=validcount;
 				return;
 			}
 			backsector=currentsector;
@@ -177,11 +694,11 @@ static void AddLine (seg_t *seg)
 		backsector = currentsector;
 	}
 
-	seg->linedef->flags |= ML_MAPPED;
+	if (!(seg->linedef->flags & ML_MAPPED)) seg->linedef->flags |= ML_MAPPED;
 
-	if ((seg->sidedef->Flags & WALLF_POLYOBJ) || seg->linedef->validcount!=validcount) 
+	if ((seg->sidedef->Flags & WALLF_POLYOBJ) || LineValid(seg->linedef)!=validcount) 
 	{
-		if (!(seg->sidedef->Flags & WALLF_POLYOBJ)) seg->linedef->validcount=validcount;
+		if (!(seg->sidedef->Flags & WALLF_POLYOBJ)) LineValid(seg->linedef)=validcount;
 
 		// [AK] Don't let clients not render walls in online games. There's very little
 		// reason to do this in an online setting, and at worst, it can be used as a cheat.
@@ -189,7 +706,22 @@ static void AddLine (seg_t *seg)
 		{
 			SetupWall.Clock();
 
-			//if (!gl_multithreading)
+			CheckSetupThread();
+			if (setupthreaded)
+			{
+				FSetupJob &job = SetupThread->NewJob(FSetupJob::Wall, currentsubsector, currentrealsector, currentsector, currentarea, seg);
+				if (backsector == NULL) job.backtype = FSetupJob::BackNone;
+				else if (backsector == currentsector) job.backtype = FSetupJob::BackFront;
+				else
+				{
+					// backsector was made from seg->backsector with the current area
+					job.back = seg->backsector;
+					job.backtype = backsector == seg->backsector ? FSetupJob::BackDirect : FSetupJob::BackFake;
+					job.backarea = (BYTE)in_area;
+				}
+				SetupThread->Publish();
+			}
+			else
 			{
 				GLWall wall;
 				wall.sub = currentsubsector;
@@ -299,10 +831,12 @@ static void AddPolyobjs(subsector_t *sub)
 //
 //==========================================================================
 
-static inline void AddLines(subsector_t * sub, sector_t * sector)
+static inline void AddLines(subsector_t * sub, sector_t * sector, sector_t * realsector, area_t area)
 {
 	currentsector = sector;
 	currentsubsector = sub;
+	currentrealsector = realsector;
+	currentarea = area;
 
 	ClipWall.Clock();
 	if (sub->polys != NULL)
@@ -337,14 +871,19 @@ static inline void AddLines(subsector_t * sub, sector_t * sector)
 //
 //==========================================================================
 
-static inline void RenderThings(subsector_t * sub, sector_t * sector)
+static inline void RenderThings(subsector_t * sub, sector_t * sector, area_t fakearea)
 {
 
 	SetupSprite.Clock();
 	sector_t * sec=sub->sector;
 	if (sec->thinglist != NULL)
 	{
-		//if (!gl_multithreading)
+		if (setupthreaded)
+		{
+			SetupThread->NewJob(FSetupJob::Sprites, sub, sec, sector, fakearea, NULL);
+			SetupThread->Publish();
+		}
+		else
 		{
 			// Handle all things in sector.
 			for (AActor * thing = sec->thinglist; thing; thing = thing->snext)
@@ -406,11 +945,12 @@ static void DoSubsector(subsector_t * sub)
 		UnclipSubsector(sub);
 	}
 
+	area_t fakearea = in_area;
 	fakesector=gl_FakeFlat(sector, &fake, false);
 
 	if (sector->validcount != validcount)
 	{
-		GLRenderer->mVBO->CheckUpdate(sector);
+		walkvbo->CheckUpdate(sector);
 	}
 
 	// [RH] Add particles
@@ -420,7 +960,15 @@ static void DoSubsector(subsector_t * sub)
 	{
 		SetupSprite.Clock();
 
-		//if (!gl_multithreading)
+		if (setupthreaded)
+		{
+			if (ParticlesInSubsec[DWORD(sub-subsectors)] != NO_PARTICLE)
+			{
+				SetupThread->NewJob(FSetupJob::Particles, sub, sector, fakesector, fakearea, NULL);
+				SetupThread->Publish();
+			}
+		}
+		else
 		{
 			for (i = ParticlesInSubsec[DWORD(sub-subsectors)]; i != NO_PARTICLE; i = Particles[i].snext)
 			{
@@ -437,7 +985,7 @@ static void DoSubsector(subsector_t * sub)
 		SetupSprite.Unclock();
 	}
 
-	AddLines(sub, fakesector);
+	AddLines(sub, fakesector, sector, fakearea);
 
 	// BSP is traversed by subsector.
 	// A sector might have been split into several
@@ -451,9 +999,9 @@ static void DoSubsector(subsector_t * sub)
 		// [AK] Don't let clients not render things in online games.
 		if (gl_render_things || NETWORK_GetState() == NETSTATE_CLIENT)
 		{
-			RenderThings(sub, fakesector);
+			RenderThings(sub, fakesector, fakearea);
 		}
-		sector->MoreFlags |= SECF_DRAWN;
+		if (!(sector->MoreFlags & SECF_DRAWN)) sector->MoreFlags |= SECF_DRAWN;
 	}
 
 	// [AK] Don't let clients not render flats in online games. There's very little
@@ -474,16 +1022,22 @@ static void DoSubsector(subsector_t * sub)
 					sector = sub->render_sector;
 					// the planes of this subsector are faked to belong to another sector
 					// This means we need the heightsec parts and light info of the render sector, not the actual one.
+					fakearea = in_area;
 					fakesector = gl_FakeFlat(sector, &fake, false);
 				}
 
-				BYTE &srf = gl_drawinfo->sectorrenderflags[sub->render_sector->sectornum];
-				if (!(srf & SSRF_PROCESSED))
+				unsigned &done = WalkSectorDone[sub->render_sector->sectornum];
+				if (done != walknumber)
 				{
-					srf |= SSRF_PROCESSED;
+					done = walknumber;
 
 					SetupFlat.Clock();
-					//if (!gl_multithreading)
+					if (setupthreaded)
+					{
+						SetupThread->NewJob(FSetupJob::Flats, sub, sector, fakesector, fakearea, NULL);
+						SetupThread->Publish();
+					}
+					else
 					{
 						GLRenderer->ProcessSector(fakesector);
 					}
@@ -503,18 +1057,36 @@ static void DoSubsector(subsector_t * sub)
 
 				FPortal *portal;
 
+				// Walls can make portals too, so the portals must be made in
+				// the same order as the walls are processed.
 				portal = fakesector->portals[sector_t::ceiling];
 				if (portal != NULL)
 				{
-					GLSectorStackPortal *glportal = portal->GetGLPortal();
-					glportal->AddSubsector(sub);
+					if (setupthreaded)
+					{
+						SetupThread->NewJob(FSetupJob::StackPortal, sub, NULL, NULL, area_default, portal);
+						SetupThread->Publish();
+					}
+					else
+					{
+						GLSectorStackPortal *glportal = portal->GetGLPortal();
+						glportal->AddSubsector(sub);
+					}
 				}
 
 				portal = fakesector->portals[sector_t::floor];
 				if (portal != NULL)
 				{
-					GLSectorStackPortal *glportal = portal->GetGLPortal();
-					glportal->AddSubsector(sub);
+					if (setupthreaded)
+					{
+						SetupThread->NewJob(FSetupJob::StackPortal, sub, NULL, NULL, area_default, portal);
+						SetupThread->Publish();
+					}
+					else
+					{
+						GLSectorStackPortal *glportal = portal->GetGLPortal();
+						glportal->AddSubsector(sub);
+					}
 				}
 			}
 		}
@@ -533,7 +1105,7 @@ static void DoSubsector(subsector_t * sub)
 //
 //==========================================================================
 
-void gl_RenderBSPNode (void *node)
+static void RenderBSPNode (void *node)
 {
 	if (numnodes == 0)
 	{
@@ -548,7 +1120,7 @@ void gl_RenderBSPNode (void *node)
 		int side = R_PointOnSide(viewx, viewy, bsp);
 
 		// Recursively divide front space (toward the viewer).
-		gl_RenderBSPNode (bsp->children[side]);
+		RenderBSPNode (bsp->children[side]);
 
 		// Possibly divide back space (away from the viewer).
 		side ^= 1;
@@ -565,4 +1137,33 @@ void gl_RenderBSPNode (void *node)
 	DoSubsector ((subsector_t *)((BYTE *)node - 1));
 }
 
+//==========================================================================
+//
+// Walks the BSP of one scene. With gl_setupthread the walls, flats and
+// sprites found by the walk are made by the setup thread while this
+// thread goes on walking. They are made in the same order as without it.
+//
+//==========================================================================
 
+void gl_RenderBSPNode (void *node)
+{
+	StartWalk();
+	setupcandidate = FSetupThread::Usable();
+	setupthreaded = false;
+	inlinewalls = 0;
+	try
+	{
+		RenderBSPNode(node);
+	}
+	catch(...)
+	{
+		if (setupthreaded) SetupThread->EndScene(true);
+		setupthreaded = setupcandidate = false;
+		throw;
+	}
+	if (setupthreaded)
+	{
+		SetupThread->EndScene(false);
+	}
+	setupthreaded = setupcandidate = false;
+}
