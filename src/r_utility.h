@@ -59,6 +59,18 @@ inline int R_PointOnSide (fixed_t x, fixed_t y, const node_t *node)
 angle_t R_PointToAngle2 (fixed_t x1, fixed_t y1, fixed_t x2, fixed_t y2);
 inline angle_t R_PointToAngle (fixed_t x, fixed_t y) { return R_PointToAngle2 (viewx, viewy, x, y); }
 subsector_t *R_PointInSubsector (fixed_t x, fixed_t y);
+
+// The last point looked up by R_PointInSubsector or P_PointInSubsector.
+struct FPointInSubsectorCache
+{
+	fixed_t x, y;
+	const node_t *root;
+	unsigned int gen;
+	subsector_t *result;
+};
+extern thread_local FPointInSubsectorCache PointInSubsectorCache;
+extern unsigned int PointInSubsectorGen;
+inline void R_ForgetPointInSubsector() { PointInSubsectorGen++; }
 fixed_t R_PointToDist2 (fixed_t dx, fixed_t dy);
 void R_ResetViewInterpolation ();
 void R_SetViewSize (int blocks);

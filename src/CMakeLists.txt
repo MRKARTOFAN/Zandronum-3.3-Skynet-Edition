@@ -594,6 +594,16 @@ endif( "${CMAKE_CXX_COMPILER_ID}" STREQUAL "GNU" OR "${CMAKE_CXX_COMPILER_ID}" S
 
 # MSVC Flags
 
+# Chains of deaths (A_Explode in death states) go deep on the stack: about
+# 0.7 KB per death. Windows gives the main thread 1 MB unless told otherwise.
+if( WIN32 )
+	if( MSVC )
+		set( CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} /STACK:67108864" )
+	else( MSVC )
+		set( CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--stack,67108864" )
+	endif( MSVC )
+endif( WIN32 )
+
 if( MSVC )
 	set( CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} /DELAYLOAD:\"fmodex${X64}.dll\"" )
 	# [BB] Use object level parallelism for our main target.

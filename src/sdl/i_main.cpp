@@ -44,6 +44,7 @@
 #include <gtk/gtk.h>
 #endif
 #include <locale.h>
+#include <sys/resource.h>
 #if defined(__MACH__) && !defined(NOASM)
 #include <sys/types.h>
 #include <sys/mman.h>
@@ -242,6 +243,19 @@ void I_ShutdownJoysticks();
 
 int main (int argc, char **argv)
 {
+	// Chains of deaths (A_Explode in death states) go deep on the stack:
+	// about 0.7 KB per death. Linux lets the main thread's stack grow up to
+	// the current limit, so raise the usual 8 MB to 64 MB where allowed.
+	{
+		struct rlimit rl;
+		const rlim_t want = 64 * 1024 * 1024;
+		if (getrlimit(RLIMIT_STACK, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY && rl.rlim_cur < want)
+		{
+			rl.rlim_cur = (rl.rlim_max == RLIM_INFINITY || rl.rlim_max >= want) ? want : rl.rlim_max;
+			setrlimit(RLIMIT_STACK, &rl);
+		}
+	}
+
 #if !defined (__APPLE__)
 	{
 		int s[4] = { SIGSEGV, SIGILL, SIGFPE, SIGBUS };

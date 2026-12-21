@@ -4774,10 +4774,70 @@ bool AActor::UpdateWaterLevel (fixed_t oldz, bool dosplash)
 template <typename T>
 void IDList<T>::clear( void )
 {
+	memset ( _freeBits, 0, sizeof( _freeBits ));
+	_numFree = 0;
 	for ( unsigned int i = 0; i <= ( std::numeric_limits<unsigned short>::max )( ); i++ )
 		freeID ( i );
 
 	_firstFreeID = 1;
+}
+
+//*****************************************************************************
+//
+// Same search as the old loop in getNewID: the IDs after 'id' up to 65535,
+// then 1 up to (not including) 'id'. ID 0 is never free in the bitmap.
+//
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
+
+static inline int FirstSetBit ( QWORD w )
+{
+#if defined(_MSC_VER) && defined(_M_X64)
+	unsigned long index;
+	_BitScanForward64 ( &index, w );
+	return (int)index;
+#elif defined(_MSC_VER)
+	unsigned long index;
+	if ( _BitScanForward ( &index, (unsigned long)w ))
+		return (int)index;
+	_BitScanForward ( &index, (unsigned long)( w >> 32 ));
+	return (int)index + 32;
+#else
+	return __builtin_ctzll ( w );
+#endif
+}
+
+template <typename T>
+unsigned short IDList<T>::nextFreeAfter( const unsigned short id ) const
+{
+	// The free IDs other than 'id' itself.
+	unsigned int others = _numFree - ((( _freeBits[id >> 6] >> ( id & 63 )) & 1 ) ? 1 : 0 );
+	if ( others == 0 )
+		return 0;
+
+	// From id+1 to the end ...
+	unsigned int start = (unsigned int)id + 1;
+	if ( start < NUM_IDS )
+	{
+		unsigned int w = start >> 6;
+		QWORD bits = _freeBits[w] & ( ~(QWORD)0 << ( start & 63 ));
+		for (;;)
+		{
+			if ( bits )
+				return (unsigned short)(( w << 6 ) + FirstSetBit ( bits ));
+			if ( ++w == NUM_WORDS )
+				break;
+			bits = _freeBits[w];
+		}
+	}
+	// ... then from 1 up to id. There must be one, since 'others' isn't 0.
+	for ( unsigned int w = 0; w < NUM_WORDS; w++ )
+	{
+		if ( _freeBits[w] )
+			return (unsigned short)(( w << 6 ) + FirstSetBit ( _freeBits[w] ));
+	}
+	return 0;
 }
 
 //*****************************************************************************
@@ -4810,6 +4870,7 @@ void IDList<T>::useID ( const unsigned short netID, T *actor )
 
 		_entries[netID].bFree = false;
 		_entries[netID].pActor = actor;
+		markFree ( netID, false );
 	}
 }
 
@@ -4823,28 +4884,32 @@ unsigned short IDList<T>::getNewID( void )
 	// Actor's network ID is the first availible net ID.
 	unsigned short id = _firstFreeID;
 
-	do
+	// The next free ID after this one becomes the first free ID.
+	unsigned short next = nextFreeAfter ( id );
+	if ( next != 0 )
+		_firstFreeID = next;
+	else
 	{
-		if ( _firstFreeID == ( std::numeric_limits<unsigned short>::max )( ))
-			_firstFreeID = 1;
-		else
-			_firstFreeID++;
-
-		if ( _firstFreeID == id )
 		{
 			// [BB] In case there is no free netID, the server has to abort the current game.
 			if ( NETWORK_GetState( ) == NETSTATE_SERVER )
 			{
 				// [BB] We can only spawn (MAX_NETID-2) actors with netID, because ID zero is reserved and
 				// we already check that a new ID for the next actor is available when assign a net ID.
-				Printf( "ACTOR_GetNewNetID: Network ID limit reached (>=%u actors)\n", ( std::numeric_limits<unsigned short>::max )( ));
-				CountActors ( );
-				I_Error ("Network ID limit reached (>=%u actors)!\n", ( std::numeric_limits<unsigned short>::max )( ));
+				// This used to end the game with I_Error. Now the actor gets no netID, so the
+				// clients don't see it, and the game goes on.
+				static int lastWarning = -1;
+				if (( lastWarning < 0 ) || ( level.time < lastWarning ) || ( level.time - lastWarning >= 30 * TICRATE ))
+				{
+					lastWarning = level.time;
+					Printf( "ACTOR_GetNewNetID: Network ID limit reached (>=%u actors). New actors get no network ID until some are removed.\n", ( std::numeric_limits<unsigned short>::max )( ));
+					CountActors ( );
+				}
 			}
 
 			return ( 0 );
 		}
-	} while ( _entries[_firstFreeID].bFree == false );
+	}
 
 	return ( id );
 }

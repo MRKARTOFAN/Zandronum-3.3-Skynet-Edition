@@ -1586,12 +1586,13 @@ bool P_CheckPosition(AActor *thing, fixed_t x, fixed_t y, FCheckPosition &tm, bo
 	tm.floorz = tm.dropoffz;
 
 	bool good = true;
+	const bool unrestrictedSpectator = P_IsSpectatorUnrestricted(thing);
 
 	while ((ld = it.Next()))
 	{
 		// [AK] Spectators without physical restrictions should only be executing
 		// line specials if they reached this point.
-		if (P_IsSpectatorUnrestricted(thing))
+		if (unrestrictedSpectator)
 		{
 			if (ld->special)
 				spechit.Push(ld);

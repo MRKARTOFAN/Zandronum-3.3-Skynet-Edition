@@ -509,6 +509,9 @@ CUSTOM_CVAR (Int, screenblocks, 11, CVAR_ARCHIVE)
 //
 //==========================================================================
 
+thread_local FPointInSubsectorCache PointInSubsectorCache;
+unsigned int PointInSubsectorGen = 1;
+
 subsector_t *R_PointInSubsector (fixed_t x, fixed_t y)
 {
 	node_t *node;
@@ -520,14 +523,22 @@ subsector_t *R_PointInSubsector (fixed_t x, fixed_t y)
 				
 	node = nodes + numnodes - 1;
 
+	FPointInSubsectorCache &cache = PointInSubsectorCache;
+	if (cache.x == x && cache.y == y && cache.root == node && cache.gen == PointInSubsectorGen)
+		return cache.result;
+	cache.root = node;
+
 	do
 	{
 		side = R_PointOnSide (x, y, node);
 		node = (node_t *)node->children[side];
 	}
 	while (!((size_t)node & 1));
-		
-	return (subsector_t *)((BYTE *)node - 1);
+
+	cache.x = x;
+	cache.y = y;
+	cache.gen = PointInSubsectorGen;
+	return cache.result = (subsector_t *)((BYTE *)node - 1);
 }
 
 //==========================================================================

@@ -1390,6 +1390,33 @@ private:
 	IDNODE_t _entries[ static_cast<unsigned int>(( std::numeric_limits<unsigned short>::max )( )) + 1];
 	unsigned short _firstFreeID;
 
+	// One bit per ID, set when the ID is free, so getNewID can look at 64 IDs at once.
+	enum { NUM_IDS = 65536, NUM_WORDS = NUM_IDS / 64 };
+	QWORD _freeBits[NUM_WORDS];
+	unsigned int _numFree;	// free IDs, not counting 0
+
+	inline void markFree ( const unsigned short netID, const bool free )
+	{
+		QWORD bit = (QWORD)1 << ( netID & 63 );
+		QWORD &word = _freeBits[netID >> 6];
+		if ( free )
+		{
+			if (( word & bit ) == 0 )
+			{
+				word |= bit;
+				_numFree++;
+			}
+		}
+		else if ( word & bit )
+		{
+			word &= ~bit;
+			_numFree--;
+		}
+	}
+
+	// The first free ID after 'id', going round from 65535 to 1. 0 if there is none other than 'id'.
+	unsigned short nextFreeAfter ( const unsigned short id ) const;
+
 	inline bool isIndexValid ( const unsigned short netID ) const
 	{
 		return ( netID > 0 );
@@ -1413,6 +1440,7 @@ public:
 		{
 			_entries[netID].bFree = true;
 			_entries[netID].pActor = NULL;
+			markFree ( netID, true );
 		}
 	}
 

@@ -3711,6 +3711,7 @@ extern polyblock_t **PolyBlockMap;
 
 void P_FreeLevelData ()
 {
+	R_ForgetPointInSubsector();
 	Renderer->CleanLevelData();
 	FPolyObj::ClearAllSubsectorLinks(); // can't be done as part of the polyobj deletion process.
 	SN_StopAllSequences ();
@@ -4315,6 +4316,9 @@ void P_SetupLevel (char *lumpname, int position)
 	{
 		hasglnodes = P_CheckForGLNodes();
 	}
+
+	// The nodes are final now.
+	R_ForgetPointInSubsector();
 
 	times[10].Clock();
 	P_LoadBlockMap (map);

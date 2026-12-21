@@ -316,7 +316,7 @@ bool SightCheck::P_SightBlockLinesIterator (int x, int y)
 
 	offset = y*bmapwidth+x;
 
-	polyLink = PolyBlockMap[offset];
+	polyLink = PolyBlockMap ? PolyBlockMap[offset] : NULL;
 	while (polyLink)
 	{
 		if (polyLink->polyobj)

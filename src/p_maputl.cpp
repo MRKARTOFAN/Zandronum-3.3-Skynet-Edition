@@ -783,7 +783,6 @@ line_t *FBlockLinesIterator::Next()
 //===========================================================================
 
 FBlockThingsIterator::FBlockThingsIterator()
-: DynHash(0)
 {
 	minx = maxx = 0;
 	miny = maxy = 0;
@@ -792,7 +791,6 @@ FBlockThingsIterator::FBlockThingsIterator()
 }
 
 FBlockThingsIterator::FBlockThingsIterator(int _minx, int _miny, int _maxx, int _maxy)
-: DynHash(0)
 {
 	minx = _minx;
 	maxx = _maxx;
@@ -803,7 +801,6 @@ FBlockThingsIterator::FBlockThingsIterator(int _minx, int _miny, int _maxx, int 
 }
 
 FBlockThingsIterator::FBlockThingsIterator(const FBoundingBox &box)
-: DynHash(0)
 {
 	maxy = GetSafeBlockY(box.Top() - bmaporgy);
 	miny = GetSafeBlockY(box.Bottom() - bmaporgy);
