@@ -58,6 +58,7 @@
 #include "gl/textures/gl_translate.h"
 #include "gl/textures/gl_bitmap.h"
 #include "gl/textures/gl_material.h"
+#include "gl/textures/gl_spriteatlas.h"
 #include "gl/shaders/gl_shader.h"
 
 EXTERN_CVAR(Bool, gl_render_precise)
@@ -89,6 +90,9 @@ FGLTexture::FGLTexture(FTexture * tx, bool expandpatches)
 	bHasColorkey = false;
 	bIsTransparent = -1;
 	bExpand = expandpatches;
+	mAtlasIndex = -1;
+	mAtlasGen = 0;
+	mAtlasTransGen = 0;
 	tex->gl_info.SystemTexture = this;
 }
 
@@ -163,6 +167,7 @@ unsigned char *FGLTexture::LoadHiresTexture(FTexture *tex, int *width, int *heig
 
 void FGLTexture::Clean(bool all)
 {
+	if (all) gl_SpriteAtlas.Invalidate(this);
 	for(int i=0;i<5;i++)
 	{
 		if (gltexture[i]) 
@@ -911,6 +916,81 @@ void FMaterial::BindPatch(int cm, int translation, int overrideshader)
 
 //===========================================================================
 //
+// Sprite atlas (see gl_spriteatlas.cpp)
+//
+//===========================================================================
+
+bool FMaterial::SpriteAtlasUsable(int cm, int overrideshader) const
+{
+	if (overrideshader > 0 || !FSpriteAtlas::IsEnabled()) return false;
+	if (mShaderIndex != 0 && mShaderIndex != 3) return false;	// warps and custom shaders
+	const FTexture *base = mBaseLayer->tex;
+	if (tex->bHasCanvas || base->bHasCanvas || tex->bWarped || base->bWarped || base->UseType == FTexture::TEX_Null) return false;
+	if (base->gl_info.bNoFilter || base->gl_info.bNoCompress) return false;
+	return true;
+}
+
+//===========================================================================
+//
+// Does the same as BindPatch, but with the image's atlas page.
+// Returns false if the sprite has to use BindPatch.
+//
+//===========================================================================
+
+bool FMaterial::BindSpriteAtlas(int cm, int translation, int overrideshader, FSpriteAtlasEntry &entry)
+{
+	if (!SpriteAtlasUsable(cm, overrideshader)) return false;
+
+	int shaderindex = mShaderIndex;
+	int softwarewarp = gl_RenderState.SetupShader(tex->bHasCanvas, shaderindex, cm, tex->gl_info.shaderspeed);
+	// BindPatch will make the same render state settings again.
+	if (softwarewarp != 0 || cm != CM_DEFAULT) return false;	// the colormap would be in the image
+
+	// The same as in FGLTexture::BindPatch
+	if (mBaseLayer->tex->CheckModified()) mBaseLayer->Clean(true);
+	if (translation <= 0) translation = -translation;
+	else translation = GLTranslationPalette::GetInternalTranslation(translation);
+
+	const bool bright = shaderindex == 3;
+	if (bright)
+	{
+		if (!gl_SpriteAtlas.GetBright(mBaseLayer, translation, mTextureLayers[0].texture->gl_info.SystemTexture, entry)) return false;
+	}
+	else
+	{
+		if (!gl_SpriteAtlas.Get(mBaseLayer, translation, entry)) return false;
+	}
+	gl_SpriteAtlas.Bind(entry.page, bright);
+
+	// unbind everything from the last texture that's still active
+	int maxbound = bright ? 1 : 0;
+	for(int i=maxbound+1; i<=mMaxBound;i++)
+	{
+		FHardwareTexture::Unbind(i);
+		mMaxBound = maxbound;
+	}
+	return true;
+}
+
+//===========================================================================
+//
+// The atlas page this sprite would be drawn with, or -1. This is for sorting,
+// so it doesn't matter if it's sometimes wrong.
+//
+//===========================================================================
+
+int FMaterial::GetSpriteAtlasPage(int cm, int translation)
+{
+	if (!SpriteAtlasUsable(cm, 0)) return -1;
+	if (cm != CM_DEFAULT && gl.shadermodel < 4) return -1;
+	if (translation <= 0) translation = -translation;
+	else translation = GLTranslationPalette::GetInternalTranslation(translation);
+	FSpriteAtlasEntry entry;
+	return gl_SpriteAtlas.Get(mBaseLayer, translation, entry) ? entry.page : -1;
+}
+
+//===========================================================================
+//
 //
 //
 //===========================================================================
@@ -918,7 +998,7 @@ void FMaterial::Precache()
 {
 	if (tex->UseType==FTexture::TEX_Sprite) 
 	{
-		BindPatch(CM_DEFAULT, 0);
+		if (GetSpriteAtlasPage(CM_DEFAULT, 0) < 0) BindPatch(CM_DEFAULT, 0);
 	}
 	else 
 	{
@@ -1072,6 +1152,7 @@ FMaterial * FMaterial::ValidateTexture(FTextureID no, bool translate)
 
 void FMaterial::FlushAll()
 {
+	gl_SpriteAtlas.Reset();
 	for(int i=mMaterials.Size()-1;i>=0;i--)
 	{
 		mMaterials[i]->Clean(true);

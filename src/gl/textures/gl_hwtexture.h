@@ -56,9 +56,9 @@ private:
 	unsigned * GetTexID(int cm, int translation);
 
 	int GetDepthBuffer();
-	void DeleteTexture(unsigned int texid);
-
 public:
+	static void DeleteTexture(unsigned int texid);
+	static void BindRaw(int texunit, unsigned int texid);
 	FHardwareTexture(int w, int h, bool mip, bool wrap, bool nofilter, bool nocompress);
 	~FHardwareTexture();
 

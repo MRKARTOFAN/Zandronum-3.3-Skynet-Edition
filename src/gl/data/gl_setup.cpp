@@ -61,6 +61,7 @@
 #include "gl/dynlights/gl_glow.h"
 #include "gl/utility/gl_clock.h"
 #include "gl/gl_functions.h"
+#include "gl/textures/gl_spriteatlas.h"
 
 void InitGLRMapinfoData();
 
@@ -650,6 +651,8 @@ void gl_PreprocessLevel()
 
 void gl_CleanLevelData()
 {
+	gl_SpriteAtlas.RequestReset();
+
 	// Dynamic lights must be destroyed before the sector information here is deleted.
 	TThinkerIterator<ADynamicLight> it(STAT_DLIGHT);
 	AActor * mo=it.Next();

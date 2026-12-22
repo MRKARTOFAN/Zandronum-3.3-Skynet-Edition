@@ -108,11 +108,16 @@ class FShaderContainer
 	FShader *shader[NUM_SHADERS];
 	FShader *shader_cm;	// the shader for fullscreen colormaps
 	FShader *shader_fl;	// the shader for the fog layer
+	FShader *shader_pm[4];	// premultiplied translucent sprites: [desaturate + 2*softlight]
 
 public:
 	FShaderContainer(const char *ShaderName, const char *ShaderPath);
 	~FShaderContainer();
-	FShader *Bind(int cm, bool glowing, float Speed, bool lights);
+	FShader *Bind(int cm, bool glowing, float Speed, bool lights, bool premultiplied = false);
+	bool HasPremultiplied(bool softlight) const
+	{
+		return shader_pm[2 * softlight] != NULL && shader_pm[2 * softlight + 1] != NULL;
+	}
 };
 
 

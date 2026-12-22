@@ -66,6 +66,12 @@ private:
 
 	bool bHasColorkey;		// only for hires
 	bool bExpand;
+
+	// Sprite atlas: index of the untranslated image and the atlas generations it belongs to
+	int mAtlasIndex;
+	int mAtlasGen;
+	int mAtlasTransGen;
+	friend class FSpriteAtlas;
 	float AlphaThreshold;
 
 	unsigned char * LoadHiresTexture(FTexture *hirescheck, int *width, int *height, int cm);
@@ -95,6 +101,8 @@ public:
 //
 //===========================================================================
 
+struct FSpriteAtlasEntry;
+
 class FMaterial
 {
 	struct FTextureLayer
@@ -122,6 +130,7 @@ class FMaterial
 
 	void SetupShader(int shaderindex, int &cm);
 	FGLTexture * ValidateSysTexture(FTexture * tex, bool expand);
+	bool SpriteAtlasUsable(int cm, int overrideshader) const;
 	bool TrimBorders(int *rect);
 
 public:
@@ -137,6 +146,8 @@ public:
 
 	void Bind(int cm, int clamp = 0, int translation = 0, int overrideshader = 0);
 	void BindPatch(int cm, int translation = 0, int overrideshader = 0);
+	bool BindSpriteAtlas(int cm, int translation, int overrideshader, FSpriteAtlasEntry &entry);
+	int GetSpriteAtlasPage(int cm, int translation);
 
 	unsigned char * CreateTexBuffer(int cm, int translation, int & w, int & h, bool expand = false, bool allowhires=true) const
 	{

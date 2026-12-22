@@ -359,6 +359,36 @@ FShaderContainer::FShaderContainer(const char *ShaderName, const char *ShaderPat
 		}
 	}
 	else memset(shader, 0, sizeof(shader));
+
+	// Translucent sprites with premultiplied alpha. These never glow and never have shader lights.
+	memset(shader_pm, 0, sizeof(shader_pm));
+	if (gl.shadermodel == 4)
+	{
+		for (int i = 0; i < 4; i++)
+		{
+			const int base = 2 * (i & 1) + 8 * (i >> 1);	// the matching shader without glow and lights
+			FString name;
+			name << ShaderName << shaderdesc[base] << "+premultiplied";
+			FString str = shaderdefines[base];
+			str += "#define PREMULTIPLY\n";
+			try
+			{
+				shader_pm[i] = new FShader;
+				if (!shader_pm[i]->Load(name, "shaders/glsl/main.vp", "shaders/glsl/main.fp", ShaderPath, str.GetChars()))
+				{
+					delete shader_pm[i];
+					shader_pm[i] = NULL;
+				}
+			}
+			catch (CRecoverableError &err)
+			{
+				// Not fatal, these sprites just get drawn the old way.
+				delete shader_pm[i];
+				shader_pm[i] = NULL;
+				Printf("Unable to load shader %s:\n%s\n", name.GetChars(), err.GetMessage());
+			}
+		}
+	}
 }
 
 //==========================================================================
@@ -370,6 +400,11 @@ FShaderContainer::~FShaderContainer()
 {
 	if (shader_cm != NULL) delete shader_cm;
 	if (shader_fl != NULL) delete shader_fl;
+	for (int i = 0; i < 4; i++)
+	{
+		if (shader_pm[i] != NULL) delete shader_pm[i];
+		shader_pm[i] = NULL;
+	}
 	for (int i = 0; i < NUM_SHADERS; i++)
 	{
 		if (shader[i] != NULL)
@@ -386,7 +421,7 @@ FShaderContainer::~FShaderContainer()
 //
 //==========================================================================
 
-FShader *FShaderContainer::Bind(int cm, bool glowing, float Speed, bool lights)
+FShader *FShaderContainer::Bind(int cm, bool glowing, float Speed, bool lights, bool premultiplied)
 {
 	FShader *sh=NULL;
 
@@ -417,7 +452,8 @@ FShader *FShaderContainer::Bind(int cm, bool glowing, float Speed, bool lights)
 	else
 	{
 		bool desat = cm>=CM_DESAT1 && cm<=CM_DESAT31;
-		sh = shader[glowing + 2*desat + 4*lights + (glset.lightmode & 8)];
+		if (premultiplied) sh = shader_pm[desat + ((glset.lightmode & 8) ? 2 : 0)];
+		else sh = shader[glowing + 2*desat + 4*lights + (glset.lightmode & 8)];
 		// [BB] If there was a problem when loading the shader, sh is NULL here.
 		if( sh )
 		{

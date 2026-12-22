@@ -59,6 +59,7 @@
 #include "gl/models/gl_models.h"
 #include "gl/shaders/gl_shader.h"
 #include "gl/textures/gl_material.h"
+#include "gl/textures/gl_spriteatlas.h"
 #include "gl/utility/gl_clock.h"
 // [BB] New #includes.
 #include "gamemode.h"
@@ -105,6 +106,37 @@ void gl_SetRenderStyle(FRenderStyle style, bool drawopaque, bool allowcolorblend
 }
 
 CVAR(Bool, gl_nolayer, false, 0)
+// Draw normal, additive and opaque sprites in the translucent pass with premultiplied alpha so they can share draw calls
+CVAR(Bool, gl_spritepremultiply, true, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
+
+//==========================================================================
+//
+// The rest of the needed checks are done inside gl_SetRenderStyle
+//
+//==========================================================================
+bool GLSprite::AllowColorBlending() const
+{
+	return trans > 1.f - FLT_EPSILON && gl_usecolorblending && gl_fixedcolormap < CM_FIRSTSPECIALCOLORMAP && actor &&
+		fullbright && gltexture && !gltexture->GetTransparent();
+}
+
+//==========================================================================
+//
+// The texture mode if GLSprite::Draw can use premultiplied alpha for this
+// sprite in the translucent pass, otherwise -1. Only for sorting, so it
+// doesn't have to be exact.
+//
+//==========================================================================
+int GLSprite::PremultipliedTextureMode() const
+{
+	if (!gl_spritepremultiply || gl.shadermodel != 4) return -1;
+	int tm, sb, db, be;
+	gl_GetRenderStyle(RenderStyle, false, AllowColorBlending(), &tm, &sb, &db, &be);
+	if (be != GL_FUNC_ADD) return -1;
+	if (!(sb == GL_SRC_ALPHA && (db == GL_ONE_MINUS_SRC_ALPHA || db == GL_ONE)) && !(sb == GL_ONE && db == GL_ZERO) &&
+		!(sb == GL_SRC_COLOR && db == GL_ONE)) return -1;
+	return tm;
+}
 
 //==========================================================================
 //
@@ -148,10 +180,7 @@ void GLSprite::Draw(int pass)
 			gl_RenderState.EnableBrightmap(false);
 		}
 
-		gl_SetRenderStyle(RenderStyle, false, 
-			// The rest of the needed checks are done inside gl_SetRenderStyle
-			trans > 1.f - FLT_EPSILON && gl_usecolorblending && gl_fixedcolormap < CM_FIRSTSPECIALCOLORMAP && actor && 
-			fullbright && gltexture && !gltexture->GetTransparent());
+		gl_SetRenderStyle(RenderStyle, false, AllowColorBlending());
 
 		if (hw_styleflags == STYLEHW_NoAlphaTest)
 		{
@@ -257,13 +286,42 @@ void GLSprite::Draw(int pass)
 		gl_RenderState.SetFog(0, 0);
 	}
 
-	if (gltexture) gltexture->BindPatch(Colormap.colormap, translation, OverrideShader);
+	// With the sprite atlas only the texture coordinates change from sprite to sprite.
+	float aul = ul, aur = ur, avt = vt, avb = vb;
+	if (gltexture)
+	{
+		FSpriteAtlasEntry atlas;
+		if (!modelframe && gltexture->BindSpriteAtlas(Colormap.colormap, translation, OverrideShader, atlas))
+		{
+			aul = atlas.u0 + ul * atlas.su;
+			aur = atlas.u0 + ur * atlas.su;
+			avt = atlas.v0 + vt * atlas.sv;
+			avb = atlas.v0 + vb * atlas.sv;
+		}
+		else gltexture->BindPatch(Colormap.colormap, translation, OverrideShader);
+	}
 	else if (!modelframe) gl_RenderState.EnableTexture(false);
 
 	if (!modelframe)
 	{
 		// [BB] Billboard stuff
 		const bool drawWithXYBillboard = UsesXYBillboard();
+
+		// Sprites in the translucent pass with different styles or alpha used to need a draw call
+		// each. With premultiplied alpha the blend settings are the same for all of them.
+		float premulthreshold = 0, premulmode = 0;
+		const bool premultiply = pass == GLPASS_TRANSLUCENT && !foglayer && gl_spritepremultiply &&
+			gl_Batch.GetPremultiplyParams(premulthreshold, premulmode) && gl_RenderState.CanPremultiply();
+		if (premultiply)
+		{
+			gl_Batch.SaveBlend();
+			gl_RenderState.SetPremultiplied(true);
+			gl_RenderState.BlendEquation(GL_FUNC_ADD);
+			gl_RenderState.BlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+			gl_RenderState.AlphaFunc(GL_GEQUAL, 0.f);
+			gl_RenderState.EnableAlphaTest(false);
+			gl_Batch.GlowDistance(premulthreshold, premulmode);
+		}
 		gl_RenderState.Apply();
 
 		Vector v1;
@@ -302,10 +360,10 @@ void GLSprite::Draw(int pass)
 		gl_Batch.BeginPrimitive(GL_TRIANGLE_STRIP);
 		if (gltexture)
 		{
-			gl_Batch.TexCoord(ul, vt); gl_Batch.Vertex(v1[0], v1[1], v1[2]);
-			gl_Batch.TexCoord(ur, vt); gl_Batch.Vertex(v2[0], v2[1], v2[2]);
-			gl_Batch.TexCoord(ul, vb); gl_Batch.Vertex(v3[0], v3[1], v3[2]);
-			gl_Batch.TexCoord(ur, vb); gl_Batch.Vertex(v4[0], v4[1], v4[2]);
+			gl_Batch.TexCoord(aul, avt); gl_Batch.Vertex(v1[0], v1[1], v1[2]);
+			gl_Batch.TexCoord(aur, avt); gl_Batch.Vertex(v2[0], v2[1], v2[2]);
+			gl_Batch.TexCoord(aul, avb); gl_Batch.Vertex(v3[0], v3[1], v3[2]);
+			gl_Batch.TexCoord(aur, avb); gl_Batch.Vertex(v4[0], v4[1], v4[2]);
 		}
 		else	// Particle
 		{
@@ -316,6 +374,13 @@ void GLSprite::Draw(int pass)
 		}
 
 		gl_Batch.EndPrimitive();
+
+		if (premultiply)
+		{
+			// Nothing changes on the GL side unless the next thing isn't a premultiplied sprite, too.
+			gl_RenderState.SetPremultiplied(false);
+			gl_Batch.RestoreBlend();
+		}
 
 		if (foglayer)
 		{
@@ -329,10 +394,10 @@ void GLSprite::Draw(int pass)
 			gl_Batch.BeginPrimitive(GL_TRIANGLE_STRIP);
 			if (gltexture)
 			{
-				gl_Batch.TexCoord(ul, vt); gl_Batch.Vertex(v1[0], v1[1], v1[2]);
-				gl_Batch.TexCoord(ur, vt); gl_Batch.Vertex(v2[0], v2[1], v2[2]);
-				gl_Batch.TexCoord(ul, vb); gl_Batch.Vertex(v3[0], v3[1], v3[2]);
-				gl_Batch.TexCoord(ur, vb); gl_Batch.Vertex(v4[0], v4[1], v4[2]);
+				gl_Batch.TexCoord(aul, avt); gl_Batch.Vertex(v1[0], v1[1], v1[2]);
+				gl_Batch.TexCoord(aur, avt); gl_Batch.Vertex(v2[0], v2[1], v2[2]);
+				gl_Batch.TexCoord(aul, avb); gl_Batch.Vertex(v3[0], v3[1], v3[2]);
+				gl_Batch.TexCoord(aur, avb); gl_Batch.Vertex(v4[0], v4[1], v4[2]);
 			}
 			else	// Particle
 			{

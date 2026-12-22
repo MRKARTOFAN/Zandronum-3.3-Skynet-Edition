@@ -184,6 +184,8 @@ class FRenderBatch
 	FBatchVertex mCurrent;			// the current vertex attributes
 	FBlendState mBlend;				// the requested state
 	FBlendState mAppliedBlend;		// the state that the driver knows about
+	FBlendState mSavedBlend;
+	float mSavedGlow[2];
 
 	void ApplyBlendState();
 	void BindArrays();
@@ -238,6 +240,20 @@ public:
 	void LightLevel(float light);
 	void FogParams(float factor, float dist, float density);	// only does something while batching
 	void GlowDistance(float top, float bottom);
+
+	// For translucent sprites with premultiplied alpha (see GLSprite::Draw)
+	bool GetPremultiplyParams(float &alphathreshold, float &blendmode) const;
+	void SaveBlend()
+	{
+		mSavedBlend = mBlend;
+		mSavedGlow[0] = mCurrent.glowdist[0];
+		mSavedGlow[1] = mCurrent.glowdist[1];
+	}
+	void RestoreBlend()
+	{
+		mBlend = mSavedBlend;
+		GlowDistance(mSavedGlow[0], mSavedGlow[1]);
+	}
 	void LightIndex(float index);
 
 	// Primitives. type can be GL_TRIANGLE_FAN or GL_TRIANGLE_STRIP.

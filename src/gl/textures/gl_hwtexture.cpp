@@ -319,6 +319,21 @@ unsigned * FHardwareTexture::GetTexID(int cm, int translation)
 }
 
 //===========================================================================
+//
+//	Binds a texture that isn't managed by this class (sprite atlas pages)
+//
+//===========================================================================
+void FHardwareTexture::BindRaw(int texunit, unsigned int texid)
+{
+	if (lastbound[texunit] == texid) return;
+	gl_Batch.Flush();
+	lastbound[texunit] = texid;
+	if (texunit != 0) glActiveTexture(GL_TEXTURE0+texunit);
+	glBindTexture(GL_TEXTURE_2D, texid);
+	if (texunit != 0) glActiveTexture(GL_TEXTURE0);
+}
+
+//===========================================================================
 // 
 //	Binds this patch
 //

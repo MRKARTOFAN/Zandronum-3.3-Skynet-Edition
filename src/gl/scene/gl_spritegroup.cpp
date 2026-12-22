@@ -41,6 +41,7 @@
 #include "gl/renderer/gl_renderer.h"
 #include "gl/scene/gl_drawinfo.h"
 #include "gl/scene/gl_spritegroup.h"
+#include "gl/textures/gl_material.h"
 
 //==========================================================================
 //
@@ -159,10 +160,19 @@ bool FSpriteGrouper::GetCells(const GLSprite *sprite, FCellRange &range)
 //
 //==========================================================================
 
-bool FSpriteGrouper::IsCompatible(const GLSprite *a, const GLSprite *b)
+bool FSpriteGrouper::IsCompatible(const GLSprite *a, const void *atex, int astyle, const GLSprite *b, const void *btex, int bstyle)
 {
-	return a->gltexture == b->gltexture &&
-		a->translation == b->translation &&
+	if (astyle >= 0 || bstyle >= 0)
+	{
+		// Premultiplied sprites only need the same texture mode, the rest is in the vertices.
+		return atex == btex && astyle == bstyle &&
+			(a->translation == b->translation || atex != a->gltexture) &&
+			a->OverrideShader == b->OverrideShader &&
+			a->Colormap.colormap == b->Colormap.colormap &&
+			a->Colormap.FadeColor == b->Colormap.FadeColor;
+	}
+	return atex == btex &&
+		(a->translation == b->translation || atex != a->gltexture) &&
 		a->RenderStyle.AsDWORD == b->RenderStyle.AsDWORD &&
 		a->trans == b->trans &&
 		a->fullbright == b->fullbright &&
@@ -172,10 +182,29 @@ bool FSpriteGrouper::IsCompatible(const GLSprite *a, const GLSprite *b)
 		a->Colormap.FadeColor == b->Colormap.FadeColor;
 }
 
-unsigned int FSpriteGrouper::GetHash(const GLSprite *sprite)
+unsigned int FSpriteGrouper::GetHash(const GLSprite *sprite, const void *texture)
 {
-	const size_t tex = (size_t)sprite->gltexture;
-	return (unsigned int)((tex >> 4) ^ (tex >> 12) ^ sprite->translation) & (HASH_SIZE - 1);
+	const size_t tex = (size_t)texture;
+	const int translation = texture == sprite->gltexture ? sprite->translation : 0;
+	return (unsigned int)((tex >> 4) ^ (tex >> 12) ^ (tex * 31) ^ translation) & (HASH_SIZE - 1);
+}
+
+//==========================================================================
+//
+// Sprites in the same sprite atlas page can be drawn together, even with
+// different frames and translations. The pages are numbered from 1 here,
+// which can't be the address of a material.
+//
+//==========================================================================
+
+const void *FSpriteGrouper::GetTexture(const GLSprite *sprite)
+{
+	if (sprite->gltexture != NULL)
+	{
+		const int page = sprite->gltexture->GetSpriteAtlasPage(sprite->Colormap.colormap, sprite->translation);
+		if (page >= 0) return (const void *)(size_t)(page * 2 + 1 + (sprite->gltexture->tex->gl_info.Brightmap != NULL));
+	}
+	return sprite->gltexture;
 }
 
 //==========================================================================
@@ -189,6 +218,19 @@ unsigned int FSpriteGrouper::GetHash(const GLSprite *sprite)
 void FSpriteGrouper::Reorder(TArray<int> &items, const TArray<GLSprite> &sprites)
 {
 	if (items.Size() < MIN_SPRITES) return;
+
+	// When most sprites already are in the same atlas page the work below
+	// takes longer than the few draw calls it could save.
+	mTextures.Resize(items.Size());
+	mStyles.Resize(items.Size());
+	int breaks = 0;
+	for (unsigned int i = 0; i < items.Size(); i++)
+	{
+		mTextures[i] = GetTexture(&sprites[items[i]]);
+		mStyles[i] = sprites[items[i]].PremultipliedTextureMode();
+		if (i > 0 && !IsCompatible(&sprites[items[i - 1]], mTextures[i - 1], mStyles[i - 1], &sprites[items[i]], mTextures[i], mStyles[i])) breaks++;
+	}
+	if (breaks * MIN_RUN < (int)items.Size()) return;
 
 	mGroups.Clear();
 	mNextItem.Resize(items.Size());
@@ -226,9 +268,11 @@ void FSpriteGrouper::Reorder(TArray<int> &items, const TArray<GLSprite> &sprites
 			}
 		}
 
-		const unsigned int hash = GetHash(sprite);
+		const void *texture = mTextures[i];
+		const int style = mStyles[i];
+		const unsigned int hash = GetHash(sprite, texture);
 		int group = mHash[hash];
-		while (group >= behind && group >= 0 && !IsCompatible(mGroups[group].sprite, sprite))
+		while (group >= behind && group >= 0 && !IsCompatible(mGroups[group].sprite, mGroups[group].texture, mGroups[group].style, sprite, texture, style))
 		{
 			group = mGroups[group].hashnext;
 		}
@@ -241,7 +285,7 @@ void FSpriteGrouper::Reorder(TArray<int> &items, const TArray<GLSprite> &sprites
 		}
 		else
 		{
-			FGroup newgroup = { sprite, (int)i, (int)i, mHash[hash] };
+			FGroup newgroup = { sprite, texture, style, (int)i, (int)i, mHash[hash] };
 			group = mHash[hash] = mGroups.Push(newgroup);
 		}
 

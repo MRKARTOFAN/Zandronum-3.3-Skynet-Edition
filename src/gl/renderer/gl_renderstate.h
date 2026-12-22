@@ -90,6 +90,7 @@ class FRenderState
 	bool mFogEnabled;
 	bool mGlowEnabled;
 	bool mLightEnabled;
+	bool mPremultiplied;	// translucent sprites with premultiplied alpha (see GLSprite::Draw)
 	bool mBrightmapEnabled;
 	int mSpecialEffect;
 	int mTextureMode;
@@ -130,7 +131,7 @@ class FRenderState
 	struct FBatchKey
 	{
 		int SpecialEffect, EffectState, ColormapState, TextureMode, FogSet;
-		bool TextureEnabled, GlowEnabled, LightEnabled;
+		bool TextureEnabled, GlowEnabled, LightEnabled, Premultiplied;
 		float WarpTime;
 		PalEntry FogColor;
 		int CameraPos;
@@ -194,6 +195,13 @@ public:
 	{
 		mBrightmapEnabled = on;
 	}
+
+	void SetPremultiplied(bool on)
+	{
+		mPremultiplied = on;
+	}
+
+	bool CanPremultiply() const;
 
 	void SetCameraPos(float x, float y, float z)
 	{

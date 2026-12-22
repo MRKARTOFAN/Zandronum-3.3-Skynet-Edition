@@ -617,6 +617,32 @@ void FRenderBatch::EndPrimitive()
 //
 //==========================================================================
 
+//==========================================================================
+//
+// Normal translucency (source alpha, 1 - source alpha), additive translucency
+// (source alpha, 1), opaque drawing (1, 0) and additive color blending
+// (source color, 1) can all be done with (1, 1 - source alpha) when the shader
+// does the multiplication by the source factor and sends 1 - destination
+// factor as alpha. The blend mode is 0 for normal, 1 for additive, 2 for
+// opaque and 3 for color blending, as in main.fp. Returns false for all other
+// blend modes.
+//
+//==========================================================================
+
+bool FRenderBatch::GetPremultiplyParams(float &alphathreshold, float &blendmode) const
+{
+	if (!mActive || mBlend.BlendEquation != GL_FUNC_ADD) return false;
+	if (mBlend.SrcBlend == GL_SRC_ALPHA && mBlend.DstBlend == GL_ONE_MINUS_SRC_ALPHA) blendmode = 0.f;
+	else if (mBlend.SrcBlend == GL_SRC_ALPHA && mBlend.DstBlend == GL_ONE) blendmode = 1.f;
+	else if (mBlend.SrcBlend == GL_ONE && mBlend.DstBlend == GL_ZERO) blendmode = 2.f;
+	else if (mBlend.SrcBlend == GL_SRC_COLOR && mBlend.DstBlend == GL_ONE) blendmode = 3.f;
+	else return false;
+	if (!mBlend.AlphaTest) alphathreshold = -1.f;
+	else if (mBlend.AlphaFunc == GL_GEQUAL) alphathreshold = mBlend.AlphaThreshold;
+	else return false;
+	return true;
+}
+
 bool FRenderBatch::BlendFunc(int src, int dst)
 {
 	mBlend.SrcBlend = src;

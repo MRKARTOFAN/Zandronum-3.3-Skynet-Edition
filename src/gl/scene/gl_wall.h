@@ -335,6 +335,8 @@ public:
 
 	void Draw(int pass);
 	bool UsesXYBillboard() const;
+	bool AllowColorBlending() const;
+	int PremultipliedTextureMode() const;
 	void PutSprite(bool translucent);
 	void Process(AActor* thing,sector_t * sector);
 	void ProcessParticle (particle_t *particle, sector_t *sector);//, int shade, int fakeside)

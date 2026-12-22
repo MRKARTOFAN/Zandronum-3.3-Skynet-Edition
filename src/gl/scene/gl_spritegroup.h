@@ -31,6 +31,7 @@ class FSpriteGrouper
 		HASH_SIZE = 256,
 		MAX_CELLS = 4096,	// If a sprite covers more cells it's treated as if it covers everything.
 		MIN_SPRITES = 8,	// Not worth it with less sprites
+		MIN_RUN = 12,		// Not worth it if the sprites already need only one draw call per this many
 	};
 
 	struct FCellRange
@@ -42,6 +43,8 @@ class FSpriteGrouper
 	struct FGroup
 	{
 		const GLSprite *sprite;		// All sprites in here are compatible with this one
+		const void *texture;		// its texture or atlas page
+		int style;
 		int firstitem, lastitem;
 		int hashnext;
 	};
@@ -49,6 +52,8 @@ class FSpriteGrouper
 	TArray<FGroup> mGroups;
 	TArray<int> mNextItem;
 	TArray<int> mResult;
+	TArray<const void *> mTextures;	// texture or atlas page of each item
+	TArray<int> mStyles;			// premultiplied texture mode of each item, -1 if not premultiplied
 	int mHash[HASH_SIZE];
 
 	// The last group with a sprite in this cell, plus mCellBase. Anything below mCellBase
@@ -58,8 +63,9 @@ class FSpriteGrouper
 	int mCellBase;
 
 	static bool GetCells(const GLSprite *sprite, FCellRange &range);
-	static bool IsCompatible(const GLSprite *a, const GLSprite *b);
-	static unsigned int GetHash(const GLSprite *sprite);
+	static bool IsCompatible(const GLSprite *a, const void *atex, int astyle, const GLSprite *b, const void *btex, int bstyle);
+	static unsigned int GetHash(const GLSprite *sprite, const void *texture);
+	static const void *GetTexture(const GLSprite *sprite);
 
 public:
 	// items are indices into sprites, the array will be reordered.

@@ -68,7 +68,7 @@ CVAR(Bool, gl_direct_state_change, true, 0)
 void FRenderState::Reset()
 {
 	mTextureEnabled = true;
-	mBrightmapEnabled = mFogEnabled = mGlowEnabled = mLightEnabled = false;
+	mBrightmapEnabled = mFogEnabled = mGlowEnabled = mLightEnabled = mPremultiplied = false;
 	ffTextureEnabled = ffFogEnabled = false;
 	mSpecialEffect = ffSpecialEffect = EFF_NONE;
 	mFogColor.d = ffFogColor.d = -1;
@@ -190,7 +190,7 @@ bool FRenderState::ApplyShader()
 
 			if (shd != NULL)
 			{
-				activeShader = shd->Bind(mColormapState, mGlowEnabled, mWarpTime, mLightEnabled);
+				activeShader = shd->Bind(mColormapState, mGlowEnabled, mWarpTime, mLightEnabled, mPremultiplied);
 			}
 		}
 	}
@@ -311,6 +311,7 @@ bool FRenderState::ApplyBatched()
 		mBatchKey.CameraPos != mCameraPos.mLastChange ||
 		mBatchKey.GlowEnabled != mGlowEnabled ||
 		mBatchKey.LightEnabled != mLightEnabled ||
+		mBatchKey.Premultiplied != mPremultiplied ||
 		(mGlowEnabled && (memcmp(mBatchKey.GlowTop, mGlowTop.vec, sizeof(mBatchKey.GlowTop)) != 0 ||
 						  memcmp(mBatchKey.GlowBottom, mGlowBottom.vec, sizeof(mBatchKey.GlowBottom)) != 0)) ||
 		(glset.lightmode == 8 && memcmp(mBatchKey.DynLight, mDynLight, sizeof(mBatchKey.DynLight)) != 0);
@@ -348,6 +349,7 @@ bool FRenderState::ApplyBatched()
 		mBatchKey.CameraPos = mCameraPos.mLastChange;
 		mBatchKey.GlowEnabled = mGlowEnabled;
 		mBatchKey.LightEnabled = mLightEnabled;
+		mBatchKey.Premultiplied = mPremultiplied;
 		memcpy(mBatchKey.GlowTop, mGlowTop.vec, sizeof(mBatchKey.GlowTop));
 		memcpy(mBatchKey.GlowBottom, mGlowBottom.vec, sizeof(mBatchKey.GlowBottom));
 		memcpy(mBatchKey.DynLight, mDynLight, sizeof(mBatchKey.DynLight));
@@ -356,6 +358,20 @@ bool FRenderState::ApplyBatched()
 	if (nofog) gl_Batch.FogParams(1.f, 0.f, 0.f);
 	else gl_Batch.FogParams(mLightParms[0], mLightParms[1], mFogDensity * (-LOG2E / 64000.f));
 	return true;
+}
+
+//==========================================================================
+//
+// Whether the current settings can be drawn with a premultiplied shader
+//
+//==========================================================================
+
+bool FRenderState::CanPremultiply() const
+{
+	if (gl.shadermodel != 4 || m2D || mSpecialEffect != EFF_NONE || mGlowEnabled || mLightEnabled ||
+		mColormapState >= CM_FIRSTSPECIALCOLORMAP) return false;
+	FShaderContainer *shd = GLRenderer->mShaderManager->Get(mTextureEnabled ? mEffectState : 4);
+	return shd != NULL && shd->HasPremultiplied(!!(glset.lightmode & 8));
 }
 
 //==========================================================================

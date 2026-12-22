@@ -7,6 +7,11 @@
 	varying vec2 glowdist;
 	attribute vec2 glowdistance;
 #endif
+#ifdef PREMULTIPLY
+	// Sprites don't glow, so this attribute holds the alpha test threshold and the blend mode.
+	varying vec2 blendparm;
+	attribute vec2 glowdistance;
+#endif
 
 #ifdef SOFTLIGHT
 	attribute float lightlevel_in;
@@ -45,6 +50,9 @@ void main()
 	
 	#ifndef NO_GLOW
 		glowdist = glowdistance;
+	#endif
+	#ifdef PREMULTIPLY
+		blendparm = glowdistance;
 	#endif
 	
 	#ifdef SPHEREMAP

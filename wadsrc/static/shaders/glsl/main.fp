@@ -43,6 +43,10 @@ varying vec2 glowdist;
 uniform int texturemode;
 uniform sampler2D tex;
 
+#ifdef PREMULTIPLY
+varying vec2 blendparm;
+#endif
+
 vec4 Process(vec4 color);
 
 
@@ -274,6 +278,30 @@ void main()
 		if (fogenabled < 0) 
 		{
 			frag = applyFog(frag, fogfactor);
+		}
+	#endif
+
+	#ifdef PREMULTIPLY
+		// Sprites in the translucent pass: the blend function is (1, 1 - source alpha) for all
+		// of them, so normal, additive and opaque ones can be in the same draw call (see
+		// GLSprite::Draw). blendparm.y is the blend mode: 0 is normal translucency, where the
+		// color gets multiplied by alpha here, 1 is additive, which also sends an alpha of 0
+		// so nothing behind gets darker, 2 is opaque and 3 is additive with the color as
+		// its own alpha (gl_usecolorblending). As the blender doesn't get the real alpha
+		// anymore, the alpha test is done here. The clamping is what happens to the shader's
+		// output before it gets to the blender, which has to be done before multiplying.
+		frag = clamp(frag, 0.0, 1.0);
+		if (frag.a < blendparm.x) discard;
+		if (blendparm.y < 1.5)
+		{
+			frag.rgb *= frag.a;
+			if (blendparm.y > 0.5) frag.a = 0.0;
+		}
+		else if (blendparm.y < 2.5) frag.a = 1.0;
+		else
+		{
+			frag.rgb *= frag.rgb;
+			frag.a = 0.0;
 		}
 	#endif
 	gl_FragColor = frag;
