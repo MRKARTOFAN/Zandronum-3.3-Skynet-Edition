@@ -628,6 +628,13 @@ void gl_PreprocessLevel()
 
 	// Cached geometry from the last level must not be used.
 	gl_Batch.InvalidateCache();
+	{
+		// Room for every floor and ceiling twice, because with dynamic lights
+		// but no shader lights they are drawn twice with different colors.
+		unsigned int flatvertices = 0;
+		for (i = 0; i < numsubsectors; i++) flatvertices += subsectors[i].numlines;
+		gl_Batch.ResetStatic(flatvertices * 4);
+	}
 
 	if (GLRenderer != NULL) 
 	{

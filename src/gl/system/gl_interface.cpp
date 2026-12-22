@@ -302,6 +302,11 @@ void gl_LoadExtensions()
 		gl.flags |= RFL_VBO;
 	}
 
+	// Static floors and ceilings are drawn with this (see FRenderBatch::DrawStatic).
+	// OpenGL 1.4 has it. Without it there's one glDrawElements per range.
+	glMultiDrawElements = (PFNGLMULTIDRAWELEMENTSPROC)myGetProcAddress("glMultiDrawElements");
+	if (glMultiDrawElements == NULL) glMultiDrawElements = (PFNGLMULTIDRAWELEMENTSPROC)myGetProcAddress("glMultiDrawElementsEXT");
+
 	if (CheckExtension("GL_ARB_map_buffer_range")) 
 	{
 		glMapBufferRange			= (PFNGLMAPBUFFERRANGEPROC)myGetProcAddress("glMapBufferRange");

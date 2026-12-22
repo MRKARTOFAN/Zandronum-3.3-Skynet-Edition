@@ -136,6 +136,8 @@ static TArray<FBatchCacheSlot> FlatCacheSlots;
 
 // The same for each sector's floor and ceiling when they are drawn as a whole.
 static TArray<FBatchCacheSlot> SectorCacheSlots;
+// And their place in the static buffer (see FBatchStaticSlot in gl_batch.h).
+static TArray<FBatchStaticSlot> SectorStaticSlots;
 
 static int FlatSlotVariant(int pass)
 {
@@ -447,7 +449,34 @@ bool GLFlat::DrawWholeSector(int pass, bool istrans, const FPlaneTextureMatrix *
 		SectorCacheSlots.Resize(numsectors * 2 * FLAT_SLOT_VARIANTS);
 		memset(&SectorCacheSlots[0], 0, SectorCacheSlots.Size() * sizeof(FBatchCacheSlot));
 	}
-	FBatchCacheSlot &slot = SectorCacheSlots[(sector->sectornum * 2 + (ceiling ? 1 : 0)) * FLAT_SLOT_VARIANTS + FlatSlotVariant(pass)];
+	const unsigned int slotindex = (sector->sectornum * 2 + (ceiling ? 1 : 0)) * FLAT_SLOT_VARIANTS + FlatSlotVariant(pass);
+
+	// Opaque planes come from the static buffer if they didn't change.
+	if (!istrans)
+	{
+		if (SectorStaticSlots.Size() != SectorCacheSlots.Size())
+		{
+			SectorStaticSlots.Resize(SectorCacheSlots.Size());
+			memset(&SectorStaticSlots[0], 0, SectorStaticSlots.Size() * sizeof(FBatchStaticSlot));
+		}
+		const int result = gl_Batch.BeginStaticGroup(*flatkey, SectorStaticSlots[slotindex]);
+		if (result == FRenderBatch::STATIC_DRAWN)
+		{
+			flatprimitives++;
+			return true;
+		}
+		if (result == FRenderBatch::STATIC_RECORD)
+		{
+			for (int i=0; i<sector->subsectorcount; i++)
+			{
+				DrawSubsector(sector->subsectors[i], matrix);
+			}
+			gl_Batch.EndStaticGroup();
+			return true;
+		}
+	}
+
+	FBatchCacheSlot &slot = SectorCacheSlots[slotindex];
 	if (gl_Batch.BeginCachedGroup(*flatkey, slot))
 	{
 		flatprimitives++;

@@ -76,6 +76,13 @@ FRenderBatch::FRenderBatch()
 	mLastType = 0;
 	mGroupSlot = NULL;
 	mGroupStartIndex = mGroupGeneration = mGroupFlushCount = mFlushCount = 0;
+	mStaticVertexBuffer = mStaticIndexBuffer = 0;
+	mStaticVertexCapacity = mStaticIndexCapacity = mStaticVertexUsed = mStaticIndexUsed = 0;
+	mStaticWanted = 0;
+	mStaticGeneration = 1;
+	mStaticResetPending = false;
+	mStaticCapture = NULL;
+	mStaticStartVertex = mStaticStartIndex = mStaticFlushCount = mStaticCacheGeneration = 0;
 
 	memset(&mCurrent, 0, sizeof(mCurrent));
 	mCurrent.color[0] = mCurrent.color[1] = mCurrent.color[2] = mCurrent.color[3] = 1.f;
@@ -123,6 +130,14 @@ void FRenderBatch::DeleteBuffers()
 	if (mVertexBuffer != 0) glDeleteBuffers(1, &mVertexBuffer);
 	if (mIndexBuffer != 0) glDeleteBuffers(1, &mIndexBuffer);
 	mVertexBuffer = mIndexBuffer = 0;
+	if (mStaticVertexBuffer != 0) glDeleteBuffers(1, &mStaticVertexBuffer);
+	if (mStaticIndexBuffer != 0) glDeleteBuffers(1, &mStaticIndexBuffer);
+	mStaticVertexBuffer = mStaticIndexBuffer = 0;
+	mStaticVertexCapacity = mStaticIndexCapacity = mStaticVertexUsed = mStaticIndexUsed = 0;
+	if (++mStaticGeneration == 0) mStaticGeneration = 1;
+	mStaticCounts.Clear();
+	mStaticOffsets.Clear();
+	mStaticResetPending = true;	// the buffers must be created again
 	InvalidateCache();
 }
 
@@ -277,14 +292,7 @@ void FRenderBatch::BindArrays()
 
 	glBindBuffer(GL_ARRAY_BUFFER, mVertexBuffer);
 	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mIndexBuffer);
-
-	glVertexPointer(3, GL_FLOAT, sizeof(FBatchVertex), &BVO->x);
-	glTexCoordPointer(2, GL_FLOAT, sizeof(FBatchVertex), &BVO->u);
-	glColorPointer(4, GL_FLOAT, sizeof(FBatchVertex), &BVO->color);
-	glVertexAttribPointer(VATTR_FOGPARAMS, 3, GL_FLOAT, GL_FALSE, sizeof(FBatchVertex), &BVO->fogparams);
-	glVertexAttribPointer(VATTR_LIGHTLEVEL, 1, GL_FLOAT, GL_FALSE, sizeof(FBatchVertex), &BVO->lightlevel);
-	glVertexAttribPointer(VATTR_GLOWDISTANCE, 2, GL_FLOAT, GL_FALSE, sizeof(FBatchVertex), &BVO->glowdist);
-	glVertexAttribPointer(VATTR_LIGHTINDEX, 1, GL_FLOAT, GL_FALSE, sizeof(FBatchVertex), &BVO->lightindex);
+	SetArrayPointers();
 
 	glEnableClientState(GL_VERTEX_ARRAY);
 	glEnableClientState(GL_TEXTURE_COORD_ARRAY);
@@ -293,6 +301,18 @@ void FRenderBatch::BindArrays()
 	glEnableVertexAttribArray(VATTR_LIGHTLEVEL);
 	glEnableVertexAttribArray(VATTR_GLOWDISTANCE);
 	glEnableVertexAttribArray(VATTR_LIGHTINDEX);
+}
+
+// The pointers refer to the buffer that is bound to GL_ARRAY_BUFFER when they are set.
+void FRenderBatch::SetArrayPointers()
+{
+	glVertexPointer(3, GL_FLOAT, sizeof(FBatchVertex), &BVO->x);
+	glTexCoordPointer(2, GL_FLOAT, sizeof(FBatchVertex), &BVO->u);
+	glColorPointer(4, GL_FLOAT, sizeof(FBatchVertex), &BVO->color);
+	glVertexAttribPointer(VATTR_FOGPARAMS, 3, GL_FLOAT, GL_FALSE, sizeof(FBatchVertex), &BVO->fogparams);
+	glVertexAttribPointer(VATTR_LIGHTLEVEL, 1, GL_FLOAT, GL_FALSE, sizeof(FBatchVertex), &BVO->lightlevel);
+	glVertexAttribPointer(VATTR_GLOWDISTANCE, 2, GL_FLOAT, GL_FALSE, sizeof(FBatchVertex), &BVO->glowdist);
+	glVertexAttribPointer(VATTR_LIGHTINDEX, 1, GL_FLOAT, GL_FALSE, sizeof(FBatchVertex), &BVO->lightindex);
 }
 
 void FRenderBatch::UnbindArrays()
@@ -345,6 +365,12 @@ void FRenderBatch::Upload(unsigned int target, unsigned int offset, unsigned int
 
 void FRenderBatch::DoFlush()
 {
+	if (mIndexCount > 0) DoFlushStream();
+	if (mStaticCounts.Size() > 0) DrawStatic();
+}
+
+void FRenderBatch::DoFlushStream()
+{
 	const unsigned int vertexsize = mVertexCount * sizeof(FBatchVertex);
 	const unsigned int indexsize = mIndexCount * sizeof(unsigned int);
 
@@ -369,6 +395,273 @@ void FRenderBatch::DoFlush()
 	mIndexPos += indexsize;
 	mVertexCount = mIndexCount = 0;
 	batch_drawcalls++;
+}
+
+enum { GROUP_TYPE = 0x7fffffff };	// not a real primitive type, keeps the keys apart
+
+//==========================================================================
+//
+// Static floors and ceilings (see gl_batch.h)
+//
+//==========================================================================
+
+CVAR(Bool, gl_staticflats, true, CVAR_ARCHIVE|CVAR_GLOBALCONFIG)
+extern long gl_frameCount;
+
+enum
+{
+	STATIC_STABLE_FRAMES = 30,			// how long a changed plane must stay the same before it's stored again
+	STATIC_MAX_VERTICES = 1024*1024,	// 64 MB
+	STATIC_MAX_RANGES = 32,				// more than this many and the indices are sent instead
+};
+
+void FRenderBatch::ResetStatic(unsigned int vertices)
+{
+	// The GL buffers are only touched when the next frame is drawn.
+	mStaticWanted = MIN<unsigned int>(MAX<unsigned int>(vertices, 16384), STATIC_MAX_VERTICES);
+	mStaticResetPending = true;
+	if (++mStaticGeneration == 0) mStaticGeneration = 1;
+	mStaticCapture = NULL;
+}
+
+void FRenderBatch::PrepareStatic()
+{
+	mStaticResetPending = false;
+	mStaticVertexUsed = mStaticIndexUsed = 0;
+	mStaticCounts.Clear();
+	mStaticOffsets.Clear();
+	mStaticNewVertices.Clear();
+	mStaticNewIndices.Clear();
+	mStaticVertexUploads.Clear();
+	mStaticIndexUploads.Clear();
+	mStaticIndexCopy.Clear();
+
+	// Every triangle fan of n vertices needs (n-2)*3 indices, so 3 per vertex is enough.
+	const unsigned int vertices = mStaticWanted;
+	const unsigned int indices = vertices * 3;
+	if (mStaticVertexBuffer == 0) glGenBuffers(1, &mStaticVertexBuffer);
+	if (mStaticIndexBuffer == 0) glGenBuffers(1, &mStaticIndexBuffer);
+	if (vertices != mStaticVertexCapacity)
+	{
+		glBindBuffer(GL_ARRAY_BUFFER, mStaticVertexBuffer);
+		glBufferData(GL_ARRAY_BUFFER, vertices * sizeof(FBatchVertex), NULL, GL_STATIC_DRAW);
+		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mStaticIndexBuffer);
+		glBufferData(GL_ELEMENT_ARRAY_BUFFER, indices * sizeof(unsigned int), NULL, GL_STATIC_DRAW);
+		mStaticVertexCapacity = vertices;
+		mStaticIndexCapacity = indices;
+		glBindBuffer(GL_ARRAY_BUFFER, mArraysBound ? mVertexBuffer : 0);
+		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mArraysBound ? mIndexBuffer : 0);
+	}
+}
+
+int FRenderBatch::BeginStaticGroup(const FBatchKey &inkey, FBatchStaticSlot &slot)
+{
+	mStaticCapture = NULL;
+	if (!mActive || !gl_staticflats || mVertexBuffer == 0 || mStaticWanted == 0) return STATIC_NONE;
+	// The light buffer is filled per view, so its indices can't be stored.
+	if (mCurrent.lightindex >= 0) return STATIC_NONE;
+	if (mStaticResetPending) PrepareStatic();
+
+	if (!(mBlend == mAppliedBlend))
+	{
+		Flush();
+		ApplyBlendState();
+	}
+
+	const FBatchKey &key = FinishKey(inkey, GROUP_TYPE);
+	if (slot.generation != mStaticGeneration)
+	{
+		// First time in this level: store it right away.
+		memset(&slot, 0, sizeof(slot));
+		slot.generation = mStaticGeneration;
+		slot.seena = key.a;
+		slot.seenb = key.b;
+		slot.lastchange = gl_frameCount - STATIC_STABLE_FRAMES;
+	}
+	else if (slot.stored && slot.a == key.a && slot.b == key.b)
+	{
+		QueueStatic(slot);
+		return STATIC_DRAWN;
+	}
+	else if (slot.seena != key.a || slot.seenb != key.b)
+	{
+		slot.seena = key.a;
+		slot.seenb = key.b;
+		slot.lastchange = gl_frameCount;
+	}
+
+	// Something that changes all the time stays in the streaming buffer.
+	if (gl_frameCount - slot.lastchange < STATIC_STABLE_FRAMES) return STATIC_NONE;
+
+	if (mVertexCount == 0) PrepareVertexSpace();
+	mStaticCapture = &slot;
+	mStaticKey = key;
+	mStaticStartVertex = mVertexCount;
+	mStaticStartIndex = mIndexCount;
+	mStaticFlushCount = mFlushCount;
+	mStaticCacheGeneration = mGeneration;
+	return STATIC_RECORD;
+}
+
+void FRenderBatch::EndStaticGroup()
+{
+	FBatchStaticSlot *slot = mStaticCapture;
+	mStaticCapture = NULL;
+	if (slot == NULL) return;
+
+	// If the batch was drawn in between, the primitives are already on the screen.
+	if (mFlushCount != mStaticFlushCount || mGeneration != mStaticCacheGeneration ||
+		mIndexCount <= mStaticStartIndex || mVertexCount <= mStaticStartVertex) return;
+
+	const unsigned int vcount = mVertexCount - mStaticStartVertex;
+	const unsigned int icount = mIndexCount - mStaticStartIndex;
+	const bool moved = slot->vcount != vcount || slot->icount != icount;
+	if (moved)
+	{
+		if (mStaticVertexUsed + vcount > mStaticVertexCapacity || mStaticIndexUsed + icount > mStaticIndexCapacity)
+		{
+			// Full. It stays in the streaming buffer.
+			return;
+		}
+		slot->vfirst = mStaticVertexUsed;
+		slot->vcount = vcount;
+		slot->ifirst = mStaticIndexUsed;
+		slot->icount = icount;
+		mStaticVertexUsed += vcount;
+		mStaticIndexUsed += icount;
+	}
+
+	{
+		FBatchStaticUpload up = { slot->vfirst, vcount };
+		const unsigned int first = mStaticNewVertices.Reserve(vcount);
+		memcpy(&mStaticNewVertices[first], &mVertices[mStaticStartVertex], vcount * sizeof(FBatchVertex));
+		mStaticVertexUploads.Push(up);
+	}
+	if (moved || !slot->stored)
+	{
+		// The indices of the streaming batch point to where the vertices would have gone there.
+		FBatchStaticUpload up = { slot->ifirst, icount };
+		const unsigned int base = mBatchBase + mStaticStartVertex;
+		const unsigned int first = mStaticNewIndices.Reserve(icount);
+		for (unsigned int i = 0; i < icount; i++) mStaticNewIndices[first + i] = mIndices[mStaticStartIndex + i] - base + slot->vfirst;
+		mStaticIndexUploads.Push(up);
+	}
+
+	slot->a = mStaticKey.a;
+	slot->b = mStaticKey.b;
+	slot->stored = true;
+
+	// Draw it from the static buffer, too.
+	mVertexCount = mStaticStartVertex;
+	mIndexCount = mStaticStartIndex;
+	QueueStatic(*slot);
+}
+
+void FRenderBatch::QueueStatic(const FBatchStaticSlot &slot)
+{
+	const char *offset = (const char *)NULL + slot.ifirst * sizeof(unsigned int);
+	const unsigned int last = mStaticCounts.Size() - 1;
+	if (mStaticCounts.Size() > 0 && (const char *)mStaticOffsets[last] + mStaticCounts[last] * sizeof(unsigned int) == offset)
+	{
+		// Directly after the last one, e.g. both planes of a sector.
+		mStaticCounts[last] += slot.icount;
+	}
+	else
+	{
+		mStaticCounts.Push(slot.icount);
+		mStaticOffsets.Push(offset);
+	}
+	batch_primitives++;
+	batch_cached++;
+}
+
+// Contiguous uploads become one.
+template<class T> static void UploadRuns(unsigned int target, TArray<T> &data, TArray<FBatchStaticUpload> &uploads)
+{
+	unsigned int src = 0;
+	for (unsigned int i = 0; i < uploads.Size(); )
+	{
+		const unsigned int dest = uploads[i].dest;
+		unsigned int count = uploads[i].count;
+		unsigned int j = i + 1;
+		while (j < uploads.Size() && uploads[j].dest == dest + count)
+		{
+			count += uploads[j].count;
+			j++;
+		}
+		glBufferSubData(target, dest * sizeof(T), count * sizeof(T), &data[src]);
+		src += count;
+		i = j;
+	}
+	data.Clear();
+	uploads.Clear();
+}
+
+void FRenderBatch::UploadStatic()
+{
+	if (mStaticVertexUploads.Size() > 0)
+	{
+		glBindBuffer(GL_ARRAY_BUFFER, mStaticVertexBuffer);
+		UploadRuns(GL_ARRAY_BUFFER, mStaticNewVertices, mStaticVertexUploads);
+	}
+	if (mStaticIndexUploads.Size() > 0)
+	{
+		for (unsigned int i = 0, src = 0; i < mStaticIndexUploads.Size(); i++)
+		{
+			const FBatchStaticUpload &up = mStaticIndexUploads[i];
+			if (mStaticIndexCopy.Size() < up.dest + up.count) mStaticIndexCopy.Resize(up.dest + up.count);
+			memcpy(&mStaticIndexCopy[up.dest], &mStaticNewIndices[src], up.count * sizeof(unsigned int));
+			src += up.count;
+		}
+		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mStaticIndexBuffer);
+		UploadRuns(GL_ELEMENT_ARRAY_BUFFER, mStaticNewIndices, mStaticIndexUploads);
+	}
+}
+
+void FRenderBatch::DrawStatic()
+{
+	BindArrays();
+	UploadStatic();
+	// The lights these primitives use must be in the GL buffer.
+	if (GLRenderer->mLightBuffer != NULL) GLRenderer->mLightBuffer->Upload();
+
+	glBindBuffer(GL_ARRAY_BUFFER, mStaticVertexBuffer);
+	SetArrayPointers();
+	if (glMultiDrawElements != NULL && mStaticCounts.Size() <= STATIC_MAX_RANGES)
+	{
+		// Nothing has to be sent.
+		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mStaticIndexBuffer);
+		glMultiDrawElements(GL_TRIANGLES, &mStaticCounts[0], GL_UNSIGNED_INT, &mStaticOffsets[0], mStaticCounts.Size());
+	}
+	else
+	{
+		// Some drivers draw each range separately. When there are many, it's faster
+		// to send their indices and draw them all at once.
+		mStaticGathered.Clear();
+		for (unsigned int i = 0; i < mStaticCounts.Size(); i++)
+		{
+			const unsigned int first = (unsigned int)(((const char *)mStaticOffsets[i] - (const char *)NULL) / sizeof(unsigned int));
+			const unsigned int at = mStaticGathered.Reserve(mStaticCounts[i]);
+			memcpy(&mStaticGathered[at], &mStaticIndexCopy[first], mStaticCounts[i] * sizeof(unsigned int));
+		}
+		const unsigned int size = mStaticGathered.Size() * sizeof(unsigned int);
+		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mIndexBuffer);
+		if (mIndexPos + size > INDEX_BUFFER_SIZE)
+		{
+			glBufferData(GL_ELEMENT_ARRAY_BUFFER, INDEX_BUFFER_SIZE, NULL, GL_STREAM_DRAW);
+			mIndexPos = 0;
+		}
+		Upload(GL_ELEMENT_ARRAY_BUFFER, mIndexPos, size, &mStaticGathered[0]);
+		glDrawElements(GL_TRIANGLES, mStaticGathered.Size(), GL_UNSIGNED_INT, (const char *)NULL + mIndexPos);
+		mIndexPos += size;
+	}
+	batch_drawcalls++;
+	mStaticCounts.Clear();
+	mStaticOffsets.Clear();
+
+	glBindBuffer(GL_ARRAY_BUFFER, mVertexBuffer);
+	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mIndexBuffer);
+	SetArrayPointers();
 }
 
 //==========================================================================
@@ -525,7 +818,6 @@ const FBatchKey &FRenderBatch::FinishKey(const FBatchKey &inkey, int type)
 //
 //==========================================================================
 
-enum { GROUP_TYPE = 0x7fffffff };	// not a real primitive type, keeps the keys apart
 
 bool FRenderBatch::BeginCachedGroup(const FBatchKey &inkey, FBatchCacheSlot &slot)
 {

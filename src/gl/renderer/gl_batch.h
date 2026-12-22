@@ -106,6 +106,39 @@ struct FBatchCacheSlot
 	unsigned int generation;	// 0 is never valid
 };
 
+//==========================================================================
+//
+// Static floors and ceilings
+//
+// The geometry cache above loses everything whenever the streaming buffer is
+// full, which happens every few seconds because walls are sent every frame.
+// Floors and ceilings that don't change go into a second buffer instead that
+// lives as long as the level: each sector's floor and ceiling is sent once
+// and then drawn from there with indices that are already on the card, too.
+// Only when the visible ones are scattered over too many separate pieces of
+// the buffer, their indices are sent instead of one draw per piece, but never
+// their vertices again. If a plane changes (a moving floor,
+// a flickering light), it's drawn the normal way until it has been the same
+// for a while, then its part of the static buffer is overwritten.
+//
+//==========================================================================
+
+struct FBatchStaticSlot
+{
+	unsigned long long a, b;			// key of the stored vertices
+	unsigned long long seena, seenb;	// the key that was last asked for
+	unsigned int vfirst, vcount;		// place in the static vertex buffer
+	unsigned int ifirst, icount;		// place in the static index buffer
+	int lastchange;						// frame when the key last changed
+	unsigned int generation;			// 0 is never valid
+	bool stored;
+};
+
+struct FBatchStaticUpload
+{
+	unsigned int dest, count;	// where it goes, in vertices or indices
+};
+
 struct FBatchVertex
 {
 	float x, z, y;			// same order as in FFlatVertex
@@ -181,6 +214,28 @@ class FRenderBatch
 	unsigned int mGroupFlushCount;
 	unsigned int mFlushCount;
 
+	// Static floors and ceilings
+	unsigned int mStaticVertexBuffer, mStaticIndexBuffer;
+	unsigned int mStaticVertexCapacity, mStaticIndexCapacity;	// in vertices and indices
+	unsigned int mStaticVertexUsed, mStaticIndexUsed;
+	unsigned int mStaticWanted;			// vertex capacity for the current level
+	unsigned int mStaticGeneration;
+	bool mStaticResetPending;
+	TArray<int> mStaticCounts;			// ranges for the next glMultiDrawElements
+	TArray<const void *> mStaticOffsets;
+	FBatchStaticSlot *mStaticCapture;	// the slot that's being recorded
+	FBatchKey mStaticKey;
+	unsigned int mStaticStartVertex, mStaticStartIndex;
+	unsigned int mStaticFlushCount, mStaticCacheGeneration;
+	// New static data is collected and sent right before it's drawn, so that
+	// a frame with many new planes needs only a few uploads.
+	TArray<FBatchVertex> mStaticNewVertices;
+	TArray<unsigned int> mStaticNewIndices;
+	TArray<FBatchStaticUpload> mStaticVertexUploads, mStaticIndexUploads;
+	// A copy of the static indices, for draws with too many ranges for glMultiDrawElements.
+	TArray<unsigned int> mStaticIndexCopy;
+	TArray<unsigned int> mStaticGathered;
+
 	FBatchVertex mCurrent;			// the current vertex attributes
 	FBlendState mBlend;				// the requested state
 	FBlendState mAppliedBlend;		// the state that the driver knows about
@@ -192,6 +247,12 @@ class FRenderBatch
 	void UnbindArrays();
 	void Upload(unsigned int target, unsigned int offset, unsigned int size, const void *data);
 	void DoFlush();
+	void DoFlushStream();
+	void SetArrayPointers();
+	void PrepareStatic();
+	void QueueStatic(const FBatchStaticSlot &slot);
+	void DrawStatic();
+	void UploadStatic();
 	void GrowVertexArray();
 	void PrepareVertexSpace();
 	void AddIndices(unsigned int first, unsigned int count);
@@ -216,7 +277,7 @@ public:
 	// Must be called before changing any GL state that's not handled by this class.
 	void Flush()
 	{
-		if (mIndexCount > 0) DoFlush();
+		if (mIndexCount > 0 || mStaticCounts.Size() > 0) DoFlush();
 	}
 
 	// Makes all cache slots invalid. Must be called when a new level starts.
@@ -234,6 +295,17 @@ public:
 	// EndPrimitive and then calls EndCachedGroup. The attributes must not change in between.
 	bool BeginCachedGroup(const FBatchKey &key, FBatchCacheSlot &slot);
 	void EndCachedGroup();
+
+	// Static floors and ceilings. STATIC_DRAWN: nothing else to do. STATIC_RECORD:
+	// the caller adds the primitives with BeginPrimitive and EndPrimitive and then
+	// calls EndStaticGroup, which moves them into the static buffer. STATIC_NONE: the
+	// caller has to draw it some other way. Only for opaque geometry, because static
+	// primitives are drawn after the other primitives with the same render state.
+	enum { STATIC_NONE, STATIC_DRAWN, STATIC_RECORD };
+	int BeginStaticGroup(const FBatchKey &key, FBatchStaticSlot &slot);
+	void EndStaticGroup();
+	// For a new level: vertices is the number that all floors and ceilings have together.
+	void ResetStatic(unsigned int vertices);
 
 	// Vertex attributes
 	void Color(float r, float g, float b, float a = 1.f);
