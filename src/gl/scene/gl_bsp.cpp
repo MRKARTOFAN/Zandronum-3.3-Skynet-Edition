@@ -1121,7 +1121,8 @@ static void DoSubsector(subsector_t * sub)
 //
 // - A hidden region is tested again in every frame where the viewer moved
 //   or turned or a sector or polyobject moved, so it comes back one frame
-//   after it can be seen (or two or three if the driver is that far behind).
+//   after it can be seen. Only results from the last frame are used for this.
+//   If the card hasn't finished them, the region is drawn.
 //   The boxes are made larger than the regions so that this happens a bit
 //   before anything in them can be seen.
 // - Other regions are tested again every OCC_RETEST frames.
@@ -1135,7 +1136,8 @@ static void DoSubsector(subsector_t * sub)
 //   the view that cut the box has moved further out over the box since then.
 //   If the near plane cut the box, only its back was tested, so the result
 //   is not used at all.
-// - Results are read when the card has them; the renderer never waits for one.
+// - Results are read when the card has them. The renderer waits at most
+//   OCC_WAIT_US for the last frame's results.
 // - Regions with polyobjects, 3D floors or sector portals are never skipped.
 // - Only the main view uses it, not portals, mirrors or camera textures.
 //
@@ -1158,6 +1160,7 @@ namespace
 		OCC_RETEST = 4,				// frames
 		OCC_POOLS = 4,				// frames whose queries can be on the way at the same time
 		OCC_MIN_SUBSECTORS = 256,	// smaller maps don't need it
+		OCC_WAIT_US = 500,			// longest wait for the last frame's results
 	};
 	const double OCC_MOVE = 64;		// units
 	const double OCC_JUMP = 32;		// a move of more than this in one frame is a jump
@@ -1228,6 +1231,8 @@ namespace
 		unsigned long long polykey;	// of the polyobjects' positions
 		bool changed;				// view or level moved since the last walk
 		int lastchange;				// frame when that last happened
+		int latestreak;				// frames in a row in which the last frame's results were late
+		unsigned int readyframes, resultframes;	// for gl_occlusion_info
 		int scantic;				// gametic when the sectors were last looked at
 		bool planesmoved;			// result of that
 	};
@@ -1459,17 +1464,19 @@ static unsigned long long Occ_PolyKey()
 //
 //==========================================================================
 
+static bool Occ_PoolReady(FOccPool &pool)
+{
+	// The card works through them in order, so if the last one is done, all are.
+	GLuint avail = 0;
+	glGetQueryObjectuiv(pool.queries[pool.issued.Size() - 1], GL_QUERY_RESULT_AVAILABLE, &avail);
+	return avail != 0;
+}
+
 static void Occ_ApplyPool(FOccPool &pool, bool wait)
 {
 	const unsigned int n = pool.issued.Size();
 	if (n == 0) return;
-	if (!wait)
-	{
-		// The card works through them in order, so if the last one is done, all are.
-		GLuint avail = 0;
-		glGetQueryObjectuiv(pool.queries[n - 1], GL_QUERY_RESULT_AVAILABLE, &avail);
-		if (!avail) return;
-	}
+	if (!wait && !Occ_PoolReady(pool)) return;
 	for (unsigned int i = 0; i < n; i++)
 	{
 		const FOccQuery &q = pool.issued[i];
@@ -1493,6 +1500,25 @@ static void Occ_ApplyPool(FOccPool &pool, bool wait)
 
 static void Occ_ReadResults()
 {
+	// While the view moves, only the last frame's results are used. They
+	// were sent to the card in the middle of that frame, so they are normally
+	// done by now. If the card is that far behind, wait for them a little.
+	// If they keep being late, don't wait anymore, but try again now and then.
+	FOccPool &last = Occ.pools[(Occ.frame + OCC_POOLS - 1) % OCC_POOLS];
+	if (last.issued.Size() > 0)
+	{
+		bool ready = Occ_PoolReady(last);
+		if (!ready && (Occ.latestreak < 8 || (Occ.frame & 63) == 0))
+		{
+			const auto start = std::chrono::steady_clock::now();
+			while (!(ready = Occ_PoolReady(last)) && std::chrono::steady_clock::now() - start < std::chrono::microseconds(OCC_WAIT_US))
+			{
+			}
+		}
+		Occ.latestreak = ready ? 0 : Occ.latestreak + 1;
+		Occ.readyframes += ready;
+		Occ.resultframes++;
+	}
 	for (int k = 1; k <= OCC_POOLS; k++)
 	{
 		// oldest first. The pool of this frame is used again after this, so it must be read now.
@@ -1679,18 +1705,20 @@ static bool Occ_Skip(int r)
 		reg.hidden = false;
 		return false;
 	}
-	// Only a recent result counts, or one made since nothing changed: what was
-	// hidden may have been opened since.
-	bool hidden = reg.hidden && (Occ.frame - reg.resultframe <= OCC_POOLS || reg.resultframe >= Occ.lastchange);
+	// Only a result from the last frame counts, or one made since nothing
+	// changed. With older ones, what came into view in the meantime would show
+	// up late, for as many frames as the result is old.
+	bool hidden = reg.hidden && (reg.resultframe == Occ.frame - 1 || reg.resultframe >= Occ.lastchange);
 	if (hidden)
 	{
 		const double dx = FIXED2FLOAT(viewx) - reg.testx, dy = FIXED2FLOAT(viewy) - reg.testy, dz = FIXED2FLOAT(viewz) - reg.testz;
 		if (dx*dx + dy*dy + dz*dz > OCC_MOVE * OCC_MOVE) hidden = false;
 		else if (reg.cut && !Occ_EdgesStillValid(reg)) hidden = false;
 	}
-	// Hidden ones are tested in every frame where something changed, the others
-	// now and then, a few in each frame.
-	if ((hidden && Occ.changed) || Occ.frame - reg.queryframe > 2 * OCC_RETEST || (Occ.frame + r) % OCC_RETEST == 0)
+	// Hidden ones are tested in every frame where something changed, also when
+	// their last result can't be used, so that it can be used again in the
+	// next frame. The others now and then, a few in each frame.
+	if ((reg.hidden && Occ.changed) || Occ.frame - reg.queryframe > 2 * OCC_RETEST || (Occ.frame + r) % OCC_RETEST == 0)
 	{
 		if (reg.queryframe != Occ.frame)
 		{
@@ -1856,6 +1884,7 @@ void gl_OcclusionQueries()
 	}
 	Occ.tested = Occ.queue.Size();
 	Occ.queue.Clear();
+	glFlush();	// so that the card starts on them now and not only at the end of the frame
 
 	glDisableClientState(GL_VERTEX_ARRAY);
 	GLRenderer->mVBO->BindVBO();	// the rest of the renderer expects it
@@ -1887,10 +1916,15 @@ CCMD(gl_occlusion_info)
 	for (unsigned int i = 0; i < Occ.regions.Size(); i++)
 	{
 		if (Occ.regions[i].nevercull) never++;
-		else if (Occ.regions[i].hidden && Occ.frame - Occ.regions[i].resultframe <= OCC_POOLS) hidden++;
+		else if (Occ.regions[i].hidden && (Occ.regions[i].resultframe == Occ.frame - 1 || Occ.regions[i].resultframe >= Occ.lastchange)) hidden++;
 	}
 	Printf("Occlusion culling %s: %u regions (%u never skipped), %u hidden, last frame skipped %d and tested %d\n",
 		gl_occlusion && (gl.flags & RFL_OCCLUSION_QUERY) ? "on" : "off", Occ.regions.Size(), never, hidden, Occ.skipped, Occ.tested);
+	if (Occ.resultframes > 0)
+	{
+		Printf("The card had the last frame's results in time in %u of %u frames since the last check\n", Occ.readyframes, Occ.resultframes);
+	}
+	Occ.readyframes = Occ.resultframes = 0;
 }
 
 //==========================================================================
