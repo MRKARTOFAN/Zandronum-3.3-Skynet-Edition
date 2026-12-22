@@ -633,7 +633,7 @@ void gl_PreprocessLevel()
 		// but no shader lights they are drawn twice with different colors.
 		unsigned int flatvertices = 0;
 		for (i = 0; i < numsubsectors; i++) flatvertices += subsectors[i].numlines;
-		gl_Batch.ResetStatic(flatvertices * 4);
+		gl_Batch.ResetStatic(flatvertices * 4, numsegs);
 	}
 
 	if (GLRenderer != NULL) 

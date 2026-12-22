@@ -83,6 +83,9 @@ FRenderBatch::FRenderBatch()
 	mStaticResetPending = false;
 	mStaticCapture = NULL;
 	mStaticStartVertex = mStaticStartIndex = mStaticFlushCount = mStaticCacheGeneration = 0;
+	mWallSlotsUsed = mWallSlotsWanted = 0;
+	mStaticMarked = false;
+	mMarkVertex = mMarkIndex = mMarkFlushCount = mMarkGeneration = 0;
 
 	memset(&mCurrent, 0, sizeof(mCurrent));
 	mCurrent.color[0] = mCurrent.color[1] = mCurrent.color[2] = mCurrent.color[3] = 1.f;
@@ -406,19 +409,24 @@ enum { GROUP_TYPE = 0x7fffffff };	// not a real primitive type, keeps the keys a
 //==========================================================================
 
 CVAR(Bool, gl_staticflats, true, CVAR_ARCHIVE|CVAR_GLOBALCONFIG)
+CVAR(Bool, gl_staticwalls, true, CVAR_ARCHIVE|CVAR_GLOBALCONFIG)
 extern long gl_frameCount;
 
 enum
 {
 	STATIC_STABLE_FRAMES = 30,			// how long a changed plane must stay the same before it's stored again
-	STATIC_MAX_VERTICES = 1024*1024,	// 64 MB
+	STATIC_MAX_VERTICES = 1536*1024,	// 96 MB
+	STATIC_MAX_WALLSLOTS = 1024*1024,	// 48 MB
 	STATIC_MAX_RANGES = 32,				// more than this many and the indices are sent instead
 };
 
-void FRenderBatch::ResetStatic(unsigned int vertices)
+void FRenderBatch::ResetStatic(unsigned int vertices, unsigned int walls)
 {
 	// The GL buffers are only touched when the next frame is drawn.
-	mStaticWanted = MIN<unsigned int>(MAX<unsigned int>(vertices, 16384), STATIC_MAX_VERTICES);
+	// Most walls have 4 vertices, a few more if they are split at a neighbour's floor or ceiling.
+	mStaticWanted = MIN<unsigned int>(MAX<unsigned int>(vertices + walls * 6, 16384), STATIC_MAX_VERTICES);
+	mWallSlotsWanted = walls * 2;
+	mStaticMarked = false;
 	mStaticResetPending = true;
 	if (++mStaticGeneration == 0) mStaticGeneration = 1;
 	mStaticCapture = NULL;
@@ -435,6 +443,13 @@ void FRenderBatch::PrepareStatic()
 	mStaticVertexUploads.Clear();
 	mStaticIndexUploads.Clear();
 	mStaticIndexCopy.Clear();
+
+	// Hash table for the walls, at most half full
+	unsigned int slots = 1024;
+	while (slots < mWallSlotsWanted * 2 && slots < STATIC_MAX_WALLSLOTS) slots <<= 1;
+	mWallSlots.Resize(slots);
+	memset(&mWallSlots[0], 0, slots * sizeof(FBatchWallSlot));
+	mWallSlotsUsed = 0;
 
 	// Every triangle fan of n vertices needs (n-2)*3 indices, so 3 per vertex is enough.
 	const unsigned int vertices = mStaticWanted;
@@ -518,34 +533,12 @@ void FRenderBatch::EndStaticGroup()
 	const bool moved = slot->vcount != vcount || slot->icount != icount;
 	if (moved)
 	{
-		if (mStaticVertexUsed + vcount > mStaticVertexCapacity || mStaticIndexUsed + icount > mStaticIndexCapacity)
-		{
-			// Full. It stays in the streaming buffer.
-			return;
-		}
-		slot->vfirst = mStaticVertexUsed;
+		// If it's full, it stays in the streaming buffer.
+		if (!AllocateStatic(vcount, icount, slot->vfirst, slot->ifirst)) return;
 		slot->vcount = vcount;
-		slot->ifirst = mStaticIndexUsed;
 		slot->icount = icount;
-		mStaticVertexUsed += vcount;
-		mStaticIndexUsed += icount;
 	}
-
-	{
-		FBatchStaticUpload up = { slot->vfirst, vcount };
-		const unsigned int first = mStaticNewVertices.Reserve(vcount);
-		memcpy(&mStaticNewVertices[first], &mVertices[mStaticStartVertex], vcount * sizeof(FBatchVertex));
-		mStaticVertexUploads.Push(up);
-	}
-	if (moved || !slot->stored)
-	{
-		// The indices of the streaming batch point to where the vertices would have gone there.
-		FBatchStaticUpload up = { slot->ifirst, icount };
-		const unsigned int base = mBatchBase + mStaticStartVertex;
-		const unsigned int first = mStaticNewIndices.Reserve(icount);
-		for (unsigned int i = 0; i < icount; i++) mStaticNewIndices[first + i] = mIndices[mStaticStartIndex + i] - base + slot->vfirst;
-		mStaticIndexUploads.Push(up);
-	}
+	StoreStatic(slot->vfirst, slot->ifirst, moved || !slot->stored);
 
 	slot->a = mStaticKey.a;
 	slot->b = mStaticKey.b;
@@ -557,22 +550,191 @@ void FRenderBatch::EndStaticGroup()
 	QueueStatic(*slot);
 }
 
-void FRenderBatch::QueueStatic(const FBatchStaticSlot &slot)
+bool FRenderBatch::AllocateStatic(unsigned int vcount, unsigned int icount, unsigned int &vfirst, unsigned int &ifirst)
 {
-	const char *offset = (const char *)NULL + slot.ifirst * sizeof(unsigned int);
+	if (mStaticVertexUsed + vcount > mStaticVertexCapacity || mStaticIndexUsed + icount > mStaticIndexCapacity) return false;
+	vfirst = mStaticVertexUsed;
+	ifirst = mStaticIndexUsed;
+	mStaticVertexUsed += vcount;
+	mStaticIndexUsed += icount;
+	return true;
+}
+
+//==========================================================================
+//
+// Moves what was added to the batch since mStaticStartVertex and
+// mStaticStartIndex to the static buffer. The indices only have to be sent if
+// the place is new, they are the same for the same vertex count otherwise.
+//
+//==========================================================================
+
+void FRenderBatch::StoreStatic(unsigned int vfirst, unsigned int ifirst, bool indices)
+{
+	const unsigned int vcount = mVertexCount - mStaticStartVertex;
+	const unsigned int icount = mIndexCount - mStaticStartIndex;
+	{
+		FBatchStaticUpload up = { vfirst, vcount };
+		const unsigned int first = mStaticNewVertices.Reserve(vcount);
+		memcpy(&mStaticNewVertices[first], &mVertices[mStaticStartVertex], vcount * sizeof(FBatchVertex));
+		mStaticVertexUploads.Push(up);
+	}
+	if (indices)
+	{
+		// The indices of the streaming batch point to where the vertices would have gone there.
+		FBatchStaticUpload up = { ifirst, icount };
+		const unsigned int base = mBatchBase + mStaticStartVertex;
+		const unsigned int first = mStaticNewIndices.Reserve(icount);
+		for (unsigned int i = 0; i < icount; i++) mStaticNewIndices[first + i] = mIndices[mStaticStartIndex + i] - base + vfirst;
+		mStaticIndexUploads.Push(up);
+	}
+}
+
+void FRenderBatch::QueueStaticRange(unsigned int ifirst, unsigned int icount)
+{
+	const char *offset = (const char *)NULL + ifirst * sizeof(unsigned int);
 	const unsigned int last = mStaticCounts.Size() - 1;
 	if (mStaticCounts.Size() > 0 && (const char *)mStaticOffsets[last] + mStaticCounts[last] * sizeof(unsigned int) == offset)
 	{
 		// Directly after the last one, e.g. both planes of a sector.
-		mStaticCounts[last] += slot.icount;
+		mStaticCounts[last] += icount;
 	}
 	else
 	{
-		mStaticCounts.Push(slot.icount);
+		mStaticCounts.Push(icount);
 		mStaticOffsets.Push(offset);
 	}
 	batch_primitives++;
 	batch_cached++;
+}
+
+//==========================================================================
+//
+// Static walls
+//
+//==========================================================================
+
+FBatchWallSlot *FRenderBatch::FindWallSlot(unsigned int id, unsigned int piece)
+{
+	const unsigned int mask = mWallSlots.Size() - 1;
+	unsigned int i = ((id + piece * 0x85EBCA77u) * 0x9E3779B1u) >> 8 & mask;
+	while (true)
+	{
+		FBatchWallSlot &slot = mWallSlots[i];
+		if (slot.id == id && slot.piece == piece) return &slot;
+		if (slot.id == 0)
+		{
+			if (mWallSlotsUsed * 2 >= mWallSlots.Size()) return NULL;	// full
+			mWallSlotsUsed++;
+			slot.id = id;
+			slot.piece = piece;
+			slot.lastchange = gl_frameCount;
+			slot.lastframe = gl_frameCount - 1;
+			return &slot;
+		}
+		i = (i + 1) & mask;
+	}
+}
+
+void FRenderBatch::MarkStaticPrimitive()
+{
+	mStaticMarked = false;
+	if (!mActive || !gl_staticwalls || mVertexBuffer == 0 || mStaticWanted == 0 || mCurrent.lightindex >= 0) return;
+	if (mStaticResetPending) PrepareStatic();
+	if (mWallSlots.Size() == 0) return;
+
+	// BeginPrimitive must not draw the batch before the wall is added.
+	if (!(mBlend == mAppliedBlend))
+	{
+		Flush();
+		ApplyBlendState();
+	}
+	if (mVertexCount == 0) PrepareVertexSpace();
+	mMarkVertex = mVertexCount;
+	mMarkIndex = mIndexCount;
+	mMarkFlushCount = mFlushCount;
+	mMarkGeneration = mGeneration;
+	mStaticMarked = true;
+}
+
+static inline unsigned long long RotL(unsigned long long v, int n)
+{
+	return (v << n) | (v >> (64 - n));
+}
+
+void FRenderBatch::EndStaticPrimitive(unsigned int id)
+{
+	if (!mStaticMarked) return;
+	mStaticMarked = false;
+	if (mFlushCount != mMarkFlushCount || mGeneration != mMarkGeneration ||
+		mVertexCount <= mMarkVertex || mIndexCount <= mMarkIndex) return;
+	const unsigned int vcount = mVertexCount - mMarkVertex;
+	const unsigned int icount = mIndexCount - mMarkIndex;
+	if (vcount > 0xffff || icount > 0xffff) return;
+
+	// A wall can come in several pieces with the same id, e.g. when 3D floors split
+	// it. They are drawn in the same order every frame, so the n-th one this frame
+	// gets the n-th slot.
+	FBatchWallSlot *slot;
+	for (unsigned int piece = 0; ; piece++)
+	{
+		slot = FindWallSlot(id, piece);
+		if (slot == NULL || slot->lastframe != gl_frameCount) break;
+		if (piece == 15) return;
+	}
+	if (slot == NULL) return;
+	slot->lastframe = gl_frameCount;
+
+	static_assert(sizeof(FBatchVertex) == 64, "the hash below expects 8 words per vertex");
+	// A 64 bit hash of the vertices. Four independent lanes, so the processor can
+	// work on them at the same time; each vertex is 8 words, so every lane gets 2.
+	const unsigned long long *data = (const unsigned long long *)&mVertices[mMarkVertex];
+	unsigned long long h0 = 0x9E3779B97F4A7C15ull ^ vcount, h1 = 0xC2B2AE3D27D4EB4Full ^ icount;
+	unsigned long long h2 = 0x165667B19E3779F9ull, h3 = 0x85EBCA77C2B2AE63ull;
+	for (unsigned int v = 0; v < vcount; v++, data += 8)
+	{
+		h0 = (h0 ^ data[0]) * 0x100000001B3ull ^ data[4];
+		h1 = (h1 ^ data[1]) * 0xC2B2AE3D27D4EB4Full ^ data[5];
+		h2 = (h2 ^ data[2]) * 0x9E3779B97F4A7C15ull ^ data[6];
+		h3 = (h3 ^ data[3]) * 0x165667B19E3779F9ull ^ data[7];
+		h0 = RotL(h0, 29) * 0x85EBCA77C2B2AE63ull;
+		h1 = RotL(h1, 31) * 0x27D4EB2F165667C5ull;
+		h2 = RotL(h2, 27) * 0x94D049BB133111EBull;
+		h3 = RotL(h3, 33) * 0xBF58476D1CE4E5B9ull;
+	}
+	const unsigned long long hash = ((h0 ^ RotL(h2, 17)) * 0x9E3779B97F4A7C15ull) ^ ((h1 ^ RotL(h3, 23)) * 0xC2B2AE3D27D4EB4Full);
+
+	if (slot->vcount == vcount && slot->icount == icount && slot->hash == hash)
+	{
+		// Unchanged: drop it from the batch and draw it from the static buffer.
+		mVertexCount = mMarkVertex;
+		mIndexCount = mMarkIndex;
+		QueueStaticRange(slot->ifirst, icount);
+		return;
+	}
+
+	// Something that changes all the time stays in the streaming buffer.
+	if ((unsigned int)hash != slot->seen)
+	{
+		slot->seen = (unsigned int)hash;
+		slot->lastchange = gl_frameCount;
+		return;
+	}
+	if (gl_frameCount - slot->lastchange < STATIC_STABLE_FRAMES) return;
+
+	const bool moved = slot->vcount != vcount || slot->icount != icount;
+	if (moved)
+	{
+		if (!AllocateStatic(vcount, icount, slot->vfirst, slot->ifirst)) return;
+		slot->vcount = vcount;
+		slot->icount = icount;
+	}
+	mStaticStartVertex = mMarkVertex;
+	mStaticStartIndex = mMarkIndex;
+	StoreStatic(slot->vfirst, slot->ifirst, moved);
+	slot->hash = hash;
+	mVertexCount = mMarkVertex;
+	mIndexCount = mMarkIndex;
+	QueueStaticRange(slot->ifirst, icount);
 }
 
 // Contiguous uploads become one.
@@ -637,12 +799,17 @@ void FRenderBatch::DrawStatic()
 	{
 		// Some drivers draw each range separately. When there are many, it's faster
 		// to send their indices and draw them all at once.
-		mStaticGathered.Clear();
+		unsigned int total = 0;
+		for (unsigned int i = 0; i < mStaticCounts.Size(); i++) total += mStaticCounts[i];
+		mStaticGathered.Resize(total);
+		unsigned int *dest = &mStaticGathered[0];
+		const unsigned int *src = &mStaticIndexCopy[0];
 		for (unsigned int i = 0; i < mStaticCounts.Size(); i++)
 		{
 			const unsigned int first = (unsigned int)(((const char *)mStaticOffsets[i] - (const char *)NULL) / sizeof(unsigned int));
-			const unsigned int at = mStaticGathered.Reserve(mStaticCounts[i]);
-			memcpy(&mStaticGathered[at], &mStaticIndexCopy[first], mStaticCounts[i] * sizeof(unsigned int));
+			const unsigned int count = mStaticCounts[i];
+			for (unsigned int j = 0; j < count; j++) dest[j] = src[first + j];
+			dest += count;
 		}
 		const unsigned int size = mStaticGathered.Size() * sizeof(unsigned int);
 		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mIndexBuffer);

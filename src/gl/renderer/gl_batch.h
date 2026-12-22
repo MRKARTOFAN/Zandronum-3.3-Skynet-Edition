@@ -134,6 +134,21 @@ struct FBatchStaticSlot
 	bool stored;
 };
 
+// Walls have no slot array of their own like the sector planes. They are found
+// by an id in a hash table, and their key is a hash of their vertices, because
+// that's cheaper than finding out what changed in all that goes into a wall.
+struct FBatchWallSlot
+{
+	unsigned long long hash;		// of the stored vertices
+	unsigned int id;				// 0 is an empty entry
+	unsigned int vfirst, ifirst;
+	unsigned short vcount, icount;	// 0 if nothing is stored
+	unsigned int seen;				// part of the hash that was last seen
+	int lastchange;
+	int lastframe;					// frame when it was last used
+	unsigned int piece;				// part of the key, see EndStaticPrimitive
+};
+
 struct FBatchStaticUpload
 {
 	unsigned int dest, count;	// where it goes, in vertices or indices
@@ -235,6 +250,11 @@ class FRenderBatch
 	// A copy of the static indices, for draws with too many ranges for glMultiDrawElements.
 	TArray<unsigned int> mStaticIndexCopy;
 	TArray<unsigned int> mStaticGathered;
+	// Walls
+	TArray<FBatchWallSlot> mWallSlots;
+	unsigned int mWallSlotsUsed, mWallSlotsWanted;
+	bool mStaticMarked;
+	unsigned int mMarkVertex, mMarkIndex, mMarkFlushCount, mMarkGeneration;
 
 	FBatchVertex mCurrent;			// the current vertex attributes
 	FBlendState mBlend;				// the requested state
@@ -250,7 +270,11 @@ class FRenderBatch
 	void DoFlushStream();
 	void SetArrayPointers();
 	void PrepareStatic();
-	void QueueStatic(const FBatchStaticSlot &slot);
+	void QueueStatic(const FBatchStaticSlot &slot) { QueueStaticRange(slot.ifirst, slot.icount); }
+	void QueueStaticRange(unsigned int ifirst, unsigned int icount);
+	bool AllocateStatic(unsigned int vcount, unsigned int icount, unsigned int &vfirst, unsigned int &ifirst);
+	void StoreStatic(unsigned int vfirst, unsigned int ifirst, bool indices);
+	FBatchWallSlot *FindWallSlot(unsigned int id, unsigned int piece);
 	void DrawStatic();
 	void UploadStatic();
 	void GrowVertexArray();
@@ -305,7 +329,15 @@ public:
 	int BeginStaticGroup(const FBatchKey &key, FBatchStaticSlot &slot);
 	void EndStaticGroup();
 	// For a new level: vertices is the number that all floors and ceilings have together.
-	void ResetStatic(unsigned int vertices);
+	// walls is the number of segs.
+	void ResetStatic(unsigned int vertices, unsigned int walls = 0);
+
+	// Static walls: call MarkStaticPrimitive right before BeginPrimitive and
+	// EndStaticPrimitive right after EndPrimitive. If the wall's vertices are
+	// the same as last time, it's drawn from the static buffer instead. id must
+	// be the same for the same wall every frame and must not be 0.
+	void MarkStaticPrimitive();
+	void EndStaticPrimitive(unsigned int id);
 
 	// Vertex attributes
 	void Color(float r, float g, float b, float a = 1.f);

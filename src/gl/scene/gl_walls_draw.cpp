@@ -232,6 +232,10 @@ void GLWall::SetupLights()
 //
 //==========================================================================
 
+// Set by GLWall::Draw for the passes where walls can come from the static buffer
+// (opaque ones, because static primitives are drawn after the others with the same state)
+static bool StaticWallPass;
+
 void GLWall::RenderWall(int textured, float * color2, ADynamicLight * light, const Plane *lightplane)
 {
 	texcoord tcs[4];
@@ -255,6 +259,17 @@ void GLWall::RenderWall(int textured, float * color2, ADynamicLight * light, con
 	if (glowing) gl_RenderState.SetGlowParams(topglowcolor, bottomglowcolor);
 
 	gl_RenderState.Apply();
+
+	const bool staticwall = StaticWallPass && light == NULL &&
+		(type == RENDERWALL_TOP || type == RENDERWALL_BOTTOM || type == RENDERWALL_M1S ||
+		 type == RENDERWALL_M2S || type == RENDERWALL_M2SNF || type == RENDERWALL_FFBLOCK);
+	if (staticwall)
+	{
+		// Without glow this attribute isn't used, but it would still be whatever the
+		// last glowing primitive left, and that would look like a change.
+		if (!glowing) gl_Batch.GlowDistance(0, 0);
+		gl_Batch.MarkStaticPrimitive();
+	}
 
 	// the rest of the code is identical for textured rendering and lights
 
@@ -292,6 +307,12 @@ void GLWall::RenderWall(int textured, float * color2, ADynamicLight * light, con
 	if (split && !(flags & GLWF_NOSPLITLOWER)) SplitLowerEdge(tcs, glowing);
 
 	gl_Batch.EndPrimitive();
+
+	if (staticwall)
+	{
+		// Same seg, type and pass is the same wall.
+		gl_Batch.EndStaticPrimitive(((unsigned int)(seg - segs) << 7 | type << 2 | (textured & 3)) + 1);
+	}
 
 	vertexcount+=4;
 
@@ -499,6 +520,9 @@ void GLWall::Draw(int pass)
 		}
 	}
 
+	StaticWallPass = pass == GLPASS_ALL || pass == GLPASS_PLAIN || pass == GLPASS_BASE ||
+		pass == GLPASS_BASE_MASKED || pass == GLPASS_TEXTURE;
+
 	switch (pass)
 	{
 	case GLPASS_ALL:			// Single-pass rendering
@@ -600,6 +624,7 @@ void GLWall::Draw(int pass)
 			break;
 		}
 	}
+	StaticWallPass = false;
 
 	if ((flags&GLWF_SKYHACK && type==RENDERWALL_M2S) || type == RENDERWALL_COLORLAYER)
 	{
