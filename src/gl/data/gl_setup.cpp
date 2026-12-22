@@ -609,6 +609,7 @@ static void PrepareSegs()
 //
 //==========================================================================
 extern int restart;
+void gl_ResetOcclusion();
 
 void gl_PreprocessLevel()
 {
@@ -634,6 +635,7 @@ void gl_PreprocessLevel()
 		unsigned int flatvertices = 0;
 		for (i = 0; i < numsubsectors; i++) flatvertices += subsectors[i].numlines;
 		gl_Batch.ResetStatic(flatvertices * 4, numsegs);
+		gl_ResetOcclusion();
 	}
 
 	if (GLRenderer != NULL) 

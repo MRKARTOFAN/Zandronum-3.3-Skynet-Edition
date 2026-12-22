@@ -608,6 +608,8 @@ void FGLRenderer::RenderTranslucent()
 //-----------------------------------------------------------------------------
 EXTERN_CVAR(Bool, gl_draw_sync)
 
+void gl_OcclusionQueries();
+
 void FGLRenderer::DrawScene(bool toscreen)
 {
 	static int recursion=0;
@@ -624,6 +626,7 @@ void FGLRenderer::DrawScene(bool toscreen)
 		All.Clock();
 	}
 	RenderScene(recursion);
+	if (recursion == 0) gl_OcclusionQueries();	// for the next frame, see gl_bsp.cpp
 
 	// Handle all portals after rendering the opaque objects but before
 	// doing all translucent stuff
@@ -888,9 +891,13 @@ void FGLRenderer::SetFixedColormap (player_t *player)
 
 extern bool CLIENTDEMO_IsInFreeSpectateMode(); // [AK]
 
+extern bool gl_OcclusionMainView;
+void gl_OcclusionQueries();
+
 sector_t * FGLRenderer::RenderViewpoint (AActor * camera, GL_IRECT * bounds, float fov, float ratio, float fovratio, bool mainview, bool toscreen)
 {       
 	const bool renderStereo = (mStereoSupported && toscreen);
+	gl_OcclusionMainView = mainview && toscreen && !renderStereo;
 
 	sector_t * retval;
 	R_SetupFrame (camera);
@@ -966,6 +973,7 @@ sector_t * FGLRenderer::RenderViewpoint (AActor * camera, GL_IRECT * bounds, flo
 		mStereoView = false;
 	}
 
+	gl_OcclusionMainView = false;
 	gl_frameCount++;	// This counter must be increased right before the interpolations are restored.
 	interpolator.RestoreInterpolations ();
 	return retval;
