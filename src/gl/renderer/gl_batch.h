@@ -114,6 +114,7 @@ struct FBatchVertex
 	float fogparams[3];
 	float lightlevel;
 	float glowdist[2];
+	float lightindex;		// entry in the light buffer, -1 for no lights
 };
 
 class FRenderBatch
@@ -237,6 +238,7 @@ public:
 	void LightLevel(float light);
 	void FogParams(float factor, float dist, float density);	// only does something while batching
 	void GlowDistance(float top, float bottom);
+	void LightIndex(float index);
 
 	// Primitives. type can be GL_TRIANGLE_FAN or GL_TRIANGLE_STRIP.
 	void BeginPrimitive(int type);

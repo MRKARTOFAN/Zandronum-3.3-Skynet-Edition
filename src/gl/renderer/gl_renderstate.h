@@ -130,7 +130,7 @@ class FRenderState
 	struct FBatchKey
 	{
 		int SpecialEffect, EffectState, ColormapState, TextureMode, FogSet;
-		bool TextureEnabled, GlowEnabled;
+		bool TextureEnabled, GlowEnabled, LightEnabled;
 		float WarpTime;
 		PalEntry FogColor;
 		int CameraPos;

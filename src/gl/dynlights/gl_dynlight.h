@@ -191,6 +191,11 @@ struct FDynLightData
 	const float gl_lights_size = ( zadmflags & ZADF_FORCE_VIDEO_DEFAULTS ) ? 1.0f : gl_lights_size_CVAR_value;
 
 bool gl_GetLight(Plane & p, ADynamicLight * light, int desaturation, bool checkside, bool forceadditive, FDynLightData &data);
+
+// Shader lights are on and the hardware can do them.
+bool gl_UseShaderLights();
+// ... and they go through the light buffer (one shader for everything, no batch breaks).
+bool gl_UseLightBuffer();
 bool gl_SetupLight(Plane & p, ADynamicLight * light, Vector & nearPt, Vector & up, Vector & right, float & scale, int desaturation, bool checkside=true, bool forceadditive=true);
 
 // What gl_SetupLight calculates. A flat's light pass needs this for each of its

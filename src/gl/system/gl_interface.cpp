@@ -324,17 +324,16 @@ void gl_LoadExtensions()
 		gl.flags|=RFL_FRAMEBUFFER;
 	}
 
-#if 0
-	if (CheckExtension("GL_ARB_texture_buffer_object") && 
-		CheckExtension("GL_ARB_texture_float") && 
-		CheckExtension("GL_EXT_GPU_Shader4") && 
-		CheckExtension("GL_ARB_texture_rg") && 
-		gl.shadermodel == 4)
+	// Texture buffers hold the dynamic lights for shader lights (see gl_lightbuffer.cpp).
+	if (gl.shadermodel == 4 && (gl.flags & RFL_VBO) && CheckExtension("GL_EXT_gpu_shader4") &&
+		(strcmp(version, "3.0") >= 0 || CheckExtension("GL_ARB_texture_float")) && !Args->CheckParm("-nolightbuffer"))
 	{
-		glTexBufferARB = (PFNGLTEXBUFFERARBPROC)myGetProcAddress("glTexBufferARB");
-		gl.flags|=RFL_TEXTUREBUFFER;
+		glTexBufferARB = NULL;
+		if (strcmp(version, "3.1") >= 0) glTexBufferARB = (PFNGLTEXBUFFERARBPROC)myGetProcAddress("glTexBuffer");
+		if (glTexBufferARB == NULL && CheckExtension("GL_ARB_texture_buffer_object")) glTexBufferARB = (PFNGLTEXBUFFERARBPROC)myGetProcAddress("glTexBufferARB");
+		if (glTexBufferARB == NULL && CheckExtension("GL_EXT_texture_buffer_object")) glTexBufferARB = (PFNGLTEXBUFFERARBPROC)myGetProcAddress("glTexBufferEXT");
+		if (glTexBufferARB != NULL) gl.flags |= RFL_TEXTUREBUFFER;
 	}
-#endif
 
 
 

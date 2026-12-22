@@ -145,6 +145,7 @@ bool FShader::Load(const char * name, const char * vert_prog_lump, const char * 
 		glBindAttribLocation(hShader, VATTR_GLOWDISTANCE, "glowdistance");
 		glBindAttribLocation(hShader, VATTR_FOGPARAMS, "fogparams");
 		glBindAttribLocation(hShader, VATTR_LIGHTLEVEL, "lightlevel_in"); // Korshun.
+		glBindAttribLocation(hShader, VATTR_LIGHTINDEX, "lightindex_in");
 
 		glLinkProgram(hShader);
 
@@ -191,6 +192,9 @@ bool FShader::Load(const char * name, const char * vert_prog_lump, const char * 
 
 		int texture_index = glGetUniformLocation(hShader, "texture2");
 		if (texture_index > 0) glUniform1i(texture_index, 1);
+
+		int lightbuffer_index = glGetUniformLocation(hShader, "lightbuffer");
+		if (lightbuffer_index >= 0) glUniform1i(lightbuffer_index, LIGHTBUFFER_TEXTURE_UNIT);
 
 		glUseProgram(0);
 		return !!linked;
@@ -320,14 +324,16 @@ FShaderContainer::FShaderContainer(const char *ShaderName, const char *ShaderPat
 				FString str;
 				if ((i&4) != 0)
 				{
-					if (gl.maxuniforms < 1024 || gl.shadermodel != 4)
+					const bool lightbuffer = !!(gl.flags & RFL_TEXTUREBUFFER);
+					if (gl.shadermodel != 4 || (!lightbuffer && gl.maxuniforms < 1024))
 					{
 						shader[i] = NULL;
 						continue;
 					}
 					// this can't be in the shader code due to ATI strangeness.
 					str = "#version 120\n#extension GL_EXT_gpu_shader4 : enable\n";
-					if (gl.MaxLights() == 128) str += "#define MAXLIGHTS128\n";
+					if (lightbuffer) str += "#define LIGHTBUFFER\n";
+					else if (gl.MaxLights() == 128) str += "#define MAXLIGHTS128\n";
 				}
 				if ((i&8) == 0)
 				{

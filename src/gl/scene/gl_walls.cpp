@@ -156,7 +156,7 @@ void GLWall::PutWall(bool translucent)
 
 		if (!gl_fixedcolormap)
 		{
-			if (gl_lights && !gl_dynlight_shader)
+			if (gl_lights && !gl_UseShaderLights())
 			{
 				if (seg->sidedef == NULL)
 				{

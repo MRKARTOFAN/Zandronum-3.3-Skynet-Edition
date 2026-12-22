@@ -51,6 +51,8 @@
 #include "gl/data/gl_data.h"
 #include "gl/dynlights/gl_dynlight.h"
 #include "gl/dynlights/gl_glow.h"
+#include "gl/dynlights/gl_lightbuffer.h"
+#include "gl/renderer/gl_renderer.h"
 #include "gl/scene/gl_drawinfo.h"
 #include "gl/scene/gl_portal.h"
 #include "gl/shaders/gl_shader.h"
@@ -131,27 +133,23 @@ void GLWall::SetupLights()
 	lightdata.Clear();
 	p.Init(vtx,4);
 
+	// With the light buffer, all walls of this pass use the shader with lights
+	// and only need to point their vertices at their lights.
+	const bool lightbuffer = gl_UseLightBuffer();
+	if (lightbuffer)
+	{
+		gl_RenderState.EnableLight(true);
+		gl_Batch.LightIndex(-1.f);
+	}
+
 	if (!p.ValidNormal()) 
 	{
 		return;
 	}
 	for(int i=0;i<2;i++)
 	{
-		FLightNode *node;
-		if (seg->sidedef == NULL)
-		{
-			node = NULL;
-		}
-		else if (!(seg->sidedef->Flags & WALLF_POLYOBJ))
-		{
-			node = seg->sidedef->lighthead[i];
-		}
-		else if (sub)
-		{
-			// Polobject segs cannot be checked per sidedef so use the subsector instead.
-			node = sub->lighthead[i];
-		}
-		else node = NULL;
+		// The lists PutWall chose: the sidedef's, or the subsector's for polyobjects.
+		FLightNode *node = dlightlist[i];
 
 		// Iterate through all dynamic lights which touch this wall and render them
 		while (node)
@@ -210,6 +208,15 @@ void GLWall::SetupLights()
 	int numlights[3];
 
 	lightdata.Combine(numlights, gl.MaxLights());
+	if (lightbuffer)
+	{
+		if (numlights[2] > 0)
+		{
+			draw_dlight+=numlights[2]/2;
+			gl_Batch.LightIndex((float)GLRenderer->mLightBuffer->Add(numlights, &lightdata.arrays[0][0]));
+		}
+		return;
+	}
 	if (numlights[2] > 0)
 	{
 		draw_dlight+=numlights[2]/2;
@@ -508,6 +515,7 @@ void GLWall::Draw(int pass)
 		RenderWall(3, NULL);
 		gl_RenderState.EnableGlow(false);
 		gl_RenderState.EnableLight(false);
+		if (pass == GLPASS_ALL) gl_Batch.LightIndex(-1.f);
 		break;
 
 	case GLPASS_BASE:			// Base pass for non-masked polygons (all opaque geometry)

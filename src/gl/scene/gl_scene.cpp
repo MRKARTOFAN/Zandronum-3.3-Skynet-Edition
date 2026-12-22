@@ -402,7 +402,7 @@ void FGLRenderer::RenderScene(int recursion)
 	// [AK] Take care of gl_texture and ZADF_FORCE_VIDEO_DEFAULTS.
 	OVERRIDE_GL_TEXTURE_IF_NECESSARY
 
-	if (mLightCount > 0 && gl_fixedcolormap == CM_DEFAULT && gl_lights && gl_dynlight_shader)
+	if (mLightCount > 0 && gl_fixedcolormap == CM_DEFAULT && gl_lights && gl_UseShaderLights())
 	{
 		pass = GLPASS_ALL;
 	}
@@ -446,7 +446,7 @@ void FGLRenderer::RenderScene(int recursion)
 	gl_drawinfo->drawlists[GLDL_LIGHTFOGMASKED].Draw(pass);
 
 	// And now the multipass stuff
-	if (!gl_dynlight_shader && gl_lights)
+	if (!gl_UseShaderLights() && gl_lights)
 	{
 		// First pass: empty background with sector light only
 
@@ -895,6 +895,7 @@ sector_t * FGLRenderer::RenderViewpoint (AActor * camera, GL_IRECT * bounds, flo
 	sector_t * retval;
 	R_SetupFrame (camera);
 	SetViewArea();
+	if (mLightBuffer != NULL) mLightBuffer->Begin();
 	mAngles.Pitch = clamp<float>((float)((double)(int)(viewpitch))/ANGLE_1, -90, 90);
 
 	// Scroll the sky

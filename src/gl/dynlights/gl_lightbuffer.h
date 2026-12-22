@@ -1,66 +1,47 @@
 #ifndef __GL_LIGHTBUFFER_H
 #define __GL_LIGHTBUFFER_H
 
-#if 0
-class ADynamicLight;
+#include "tarray.h"
 
-const int MAX_DYNLIGHTS = 40000;	// should hopefully be enough
-
-struct FLightRGB
-{
-	unsigned char R,G,B,Type;	// Type is 0 for normal, 1 for additive and 2 for subtractive
-};
-
-struct FLightPosition
-{
-	float X,Z,Y,Distance;
-};
+//==========================================================================
+//
+// All lights of the surfaces of one view, for shader lights.
+// See gl_lightbuffer.cpp.
+//
+//==========================================================================
 
 class FLightBuffer
 {
-	unsigned int mIDbuf_RGB;
-	unsigned int mIDbuf_Position;
+	enum
+	{
+		MIN_CAPACITY = 65536,			// texels (vec4). Every GL 3.1 driver allows at least this.
+		START_CAPACITY = 65536,			// 1 MB
+		MAX_CAPACITY = 4*1024*1024		// 64 MB
+	};
 
-	unsigned int mIDtex_RGB;
-	unsigned int mIDtex_Position;
+	unsigned int mBuffer;
+	unsigned int mTexture;
+	unsigned int mCapacity;			// texels in the GL buffer
+	unsigned int mMaxCapacity;
+	unsigned int mCount;			// texels used in this view
+	unsigned int mUploaded;			// texels already sent to the GL buffer
+	unsigned int mRejected;			// texels that didn't fit in this view
+	bool mOverflow;
+	TArray<float> mData;
+
+	void DoUpload();
 
 public:
 	FLightBuffer();
 	~FLightBuffer();
-	//void MapBuffer();
-	//void UnmapBuffer();
-	void BindTextures(int uniloc1, int uniloc2);
-	//void AddLight(ADynamicLight *light, bool foggy);
-	void CollectLightSources();
-};
 
-class FLightIndexBuffer
-{
-	unsigned int mIDBuffer;
-	unsigned int mIDTexture;
+	void Begin();
+	int Add(const int *numlights, const float *data);
 
-	TArray<unsigned short> mBuffer;
-
-public:
-
-	FLightIndexBuffer();
-	~FLightIndexBuffer();
-	void AddLight(ADynamicLight *light);
-	void SendBuffer();
-	void BindTexture(int loc1);
-
-	void ClearBuffer()
+	void Upload()
 	{
-		mBuffer.Clear();
+		if (mUploaded < mCount) DoUpload();
 	}
-
-	int GetLightIndex()
-	{
-		return mBuffer.Size();
-	}
-
 };
-
-#endif
 
 #endif

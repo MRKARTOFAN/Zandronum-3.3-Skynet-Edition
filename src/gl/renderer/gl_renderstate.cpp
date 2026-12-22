@@ -46,6 +46,7 @@
 #include "gl/renderer/gl_renderer.h"
 #include "gl/renderer/gl_renderstate.h"
 #include "gl/renderer/gl_colormap.h"
+#include "gl/dynlights/gl_dynlight.h"
 
 // [EP] New #includes.
 #include "gl/gl_functions.h"
@@ -245,8 +246,9 @@ bool FRenderState::ApplyShader()
 			glUniform4fv(activeShader->glowtopcolor_index, 1, mGlowTop.vec);
 			glUniform4fv(activeShader->glowbottomcolor_index, 1, mGlowBottom.vec);
 		}
-		if (mLightEnabled)
+		if (mLightEnabled && activeShader->lightrange_index >= 0)
 		{
+			// Without the light buffer, each surface's lights are uniforms.
 			glUniform3iv(activeShader->lightrange_index, 1, mNumLights);
 			glUniform4fv(activeShader->lights_index, mNumLights[2], mLightData);
 		}
@@ -308,12 +310,14 @@ bool FRenderState::ApplyBatched()
 		mBatchKey.FogColor != keyfogcolor ||
 		mBatchKey.CameraPos != mCameraPos.mLastChange ||
 		mBatchKey.GlowEnabled != mGlowEnabled ||
+		mBatchKey.LightEnabled != mLightEnabled ||
 		(mGlowEnabled && (memcmp(mBatchKey.GlowTop, mGlowTop.vec, sizeof(mBatchKey.GlowTop)) != 0 ||
 						  memcmp(mBatchKey.GlowBottom, mGlowBottom.vec, sizeof(mBatchKey.GlowBottom)) != 0)) ||
 		(glset.lightmode == 8 && memcmp(mBatchKey.DynLight, mDynLight, sizeof(mBatchKey.DynLight)) != 0);
 
-	// The light data is only valid for one single primitive.
-	if (changed || mLightEnabled)
+	// Without the light buffer, the light data is only valid for one single primitive.
+	const bool lightuniforms = mLightEnabled && !gl_UseLightBuffer();
+	if (changed || lightuniforms)
 	{
 		gl_Batch.Flush();
 		mBatchKeyValid = false;
@@ -343,10 +347,11 @@ bool FRenderState::ApplyBatched()
 		mBatchKey.FogColor = keyfogcolor;
 		mBatchKey.CameraPos = mCameraPos.mLastChange;
 		mBatchKey.GlowEnabled = mGlowEnabled;
+		mBatchKey.LightEnabled = mLightEnabled;
 		memcpy(mBatchKey.GlowTop, mGlowTop.vec, sizeof(mBatchKey.GlowTop));
 		memcpy(mBatchKey.GlowBottom, mGlowBottom.vec, sizeof(mBatchKey.GlowBottom));
 		memcpy(mBatchKey.DynLight, mDynLight, sizeof(mBatchKey.DynLight));
-		mBatchKeyValid = !mLightEnabled;
+		mBatchKeyValid = !lightuniforms;
 	}
 	if (nofog) gl_Batch.FogParams(1.f, 0.f, 0.f);
 	else gl_Batch.FogParams(mLightParms[0], mLightParms[1], mFogDensity * (-LOG2E / 64000.f));

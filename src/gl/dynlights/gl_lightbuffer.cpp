@@ -1,5 +1,5 @@
 /*
-** gl_dynlight1.cpp
+** gl_lightbuffer.cpp
 ** dynamic light buffer for shader rendering
 **
 **---------------------------------------------------------------------------
@@ -38,209 +38,132 @@
 **
 */
 
-#if 0	// unused for now. Code doesn't work
+//==========================================================================
+//
+// The lights of all surfaces of a frame in one texture buffer.
+//
+// With shader lights, every surface's lights used to be sent as uniforms
+// right before it was drawn, which ended the current batch twice for each
+// lit surface. Now the lights go into this buffer, and each vertex carries
+// the index of its surface's entry, so lit and unlit surfaces can share a
+// draw call.
+//
+// An entry is one header texel (number of normal, subtractive and additive
+// light texels, like the old 'lightrange' uniform) followed by the light
+// texels (two per light: position and radius, color).
+//
+//==========================================================================
 
 #include "gl/system/gl_system.h"
-#include "c_dispatch.h"
-#include "p_local.h"
-#include "vectors.h"
-#include "g_level.h"
-
-#include "gl/system/gl_cvars.h"
-#include "gl/renderer/gl_renderer.h"
-#include "gl/renderer/gl_lightdata.h"
-#include "gl/data/gl_data.h"
-#include "gl/dynlights/gl_dynlight.h"
-#include "gl/dynlights/gl_lightbuffer.h"
-#include "gl/scene/gl_drawinfo.h"
-#include "gl/scene/gl_portal.h"
+#include "c_cvars.h"
+#include "templates.h"
+#include "gl/system/gl_interface.h"
+#include "gl/renderer/gl_batch.h"
 #include "gl/shaders/gl_shader.h"
-#include "gl/textures/gl_material.h"
-
-
-//==========================================================================
-//
-//
-//
-//==========================================================================
+#include "gl/dynlights/gl_lightbuffer.h"
 
 FLightBuffer::FLightBuffer()
 {
-	glGenBuffers(1, &mIDbuf_RGB);
-	glBindBuffer(GL_TEXTURE_BUFFER, mIDbuf_RGB);
+	int maxtexels = 0;
+	glGetIntegerv(GL_MAX_TEXTURE_BUFFER_SIZE, &maxtexels);
+	mMaxCapacity = maxtexels > 0 ? MIN<unsigned int>(maxtexels, MAX_CAPACITY) : MIN_CAPACITY;
+	mCapacity = MIN<unsigned int>(START_CAPACITY, mMaxCapacity);
+	mCount = mUploaded = mRejected = 0;
+	mOverflow = false;
+	mData.Resize(mCapacity * 4);
 
-	glGenBuffers(1, &mIDbuf_Position);
-	glBindBuffer(GL_TEXTURE_BUFFER, mIDbuf_Position);
+	glGenBuffers(1, &mBuffer);
+	glBindBuffer(GL_TEXTURE_BUFFER, mBuffer);
+	glBufferData(GL_TEXTURE_BUFFER, mCapacity * 16, NULL, GL_STREAM_DRAW);
+	glBindBuffer(GL_TEXTURE_BUFFER, 0);
 
-	glGenTextures(1, &mIDtex_RGB);
-	glBindTexture(GL_TEXTURE_BUFFER, mIDtex_RGB);
-	gl.TexBufferARB(GL_TEXTURE_BUFFER, GL_RGBA8, mIDbuf_RGB);
+	// The texture stays bound to its own unit all the time.
+	glGenTextures(1, &mTexture);
+	glActiveTexture(GL_TEXTURE0 + LIGHTBUFFER_TEXTURE_UNIT);
+	glBindTexture(GL_TEXTURE_BUFFER, mTexture);
+	glTexBufferARB(GL_TEXTURE_BUFFER, GL_RGBA32F, mBuffer);
+	glActiveTexture(GL_TEXTURE0);
 
-	glGenTextures(1, &mIDtex_Position);
-	glBindTexture(GL_TEXTURE_BUFFER, mIDtex_Position);
-	gl.TexBufferARB(GL_TEXTURE_BUFFER, GL_RGBA32F, mIDbuf_Position);
+	// No lights for vertices that don't set an index.
+	glVertexAttrib1f(VATTR_LIGHTINDEX, -1.f);
 }
-
-
-//==========================================================================
-//
-//
-//
-//==========================================================================
 
 FLightBuffer::~FLightBuffer()
 {
-	glBindBuffer(GL_TEXTURE_BUFFER, 0);
-	glDeleteBuffers(1, &mIDbuf_RGB);
-	glDeleteBuffers(1, &mIDbuf_Position);
-
+	glActiveTexture(GL_TEXTURE0 + LIGHTBUFFER_TEXTURE_UNIT);
 	glBindTexture(GL_TEXTURE_BUFFER, 0);
-	glDeleteTextures(1, &mIDtex_RGB);
-	glDeleteTextures(1, &mIDtex_Position);
-
-}
-
-//==========================================================================
-//
-//
-//
-//==========================================================================
-
-void FLightBuffer::BindTextures(int texunit1, int texunit2)
-{
-	glActiveTexture(texunit1);
-	glBindTexture(GL_TEXTURE_BUFFER, mIDtex_RGB);
-	glActiveTexture(texunit2);
-	glBindTexture(GL_TEXTURE_BUFFER, mIDtex_Position);
 	glActiveTexture(GL_TEXTURE0);
+	glDeleteTextures(1, &mTexture);
+	glDeleteBuffers(1, &mBuffer);
 }
 
-
 //==========================================================================
 //
-// This collects all currently actove
+// Starts a new view. The GL buffer gets new storage so that the driver
+// never has to wait for the previous frame's draws.
 //
 //==========================================================================
 
-void FLightBuffer::CollectLightSources()
+void FLightBuffer::Begin()
 {
-	if (gl_dynlight_shader && gl_lights && GLRenderer->mLightCount && gl_fixedcolormap == CM_DEFAULT)
+	if (mOverflow && mCapacity < mMaxCapacity)
 	{
-		// [AK] Take care of gl_lights_size and ZADF_FORCE_VIDEO_DEFAULTS.
-		OVERRIDE_LIGHTS_SIZE_IF_NECESSARY
-
-		TArray<FLightRGB> pLights(100);
-		TArray<FLightPosition> pPos(100);
-		TThinkerIterator<ADynamicLight> it(STAT_DLIGHT);
-
-		ADynamicLight *light;
-
-		while ((light = it.Next()) != NULL)
-		{
-			if (!(light->flags2 & MF2_DORMANT))
-			{
-				FLightRGB rgb;
-				FLightPosition pos;
-
-				rgb.R = light->GetRed();
-				rgb.G = light->GetGreen();
-				rgb.B = light->GetBlue();
-				rgb.Type = (light->flags4 & MF4_SUBTRACTIVE)? 128 : (light->flags4 & MF4_ADDITIVE || foggy)? 255:0;
-				pos.X = FIXED2FLOAT(light->x);
-				pos.Y = FIXED2FLOAT(light->y); 
-				pos.Z =  FIXED2FLOAT(light->z);
-				pos.Distance = (light->GetRadius() * gl_lights_size);
-				light->bufferindex = pPos.Size();
-				pLights.Push(rgb);
-				pPos.Push(pos);
-			}
-			else light->bufferindex = -1;
-		}
-		GLRenderer->mLightCount = pPos.Size();
-
-		glBindBuffer(GL_TEXTURE_BUFFER, mIDbuf_RGB);
-		glBufferData(GL_TEXTURE_BUFFER, pLights.Size() * sizeof (FLightRGB), &pLights[0], GL_STREAM_DRAW);
-
-		glBindBuffer(GL_TEXTURE_BUFFER, mIDbuf_Position);
-		glBufferData(GL_TEXTURE_BUFFER, pPos.Size() * sizeof (FLightPosition), &pPos[0], GL_STREAM_DRAW);
-
+		// Enough for everything the last view wanted, with some room to spare.
+		const unsigned int wanted = mCount + mRejected;
+		mCapacity = MIN(MAX(mCapacity * 2, wanted + wanted / 4), mMaxCapacity);
+		mData.Resize(mCapacity * 4);
 	}
-}
-
-
-//==========================================================================
-//
-//
-//
-//==========================================================================
-
-FLightIndexBuffer::FLightIndexBuffer()
-{
-	glGenBuffers(1, &mIDBuffer);
-	glBindBuffer(GL_TEXTURE_BUFFER, mIDBuffer);
-
-	glGenTextures(1, &mIDTexture);
-	glBindTexture(GL_TEXTURE_BUFFER, mIDTexture);
-	gl.TexBufferARB(GL_TEXTURE_BUFFER, GL_R16UI, mIDBuffer);
-}
-
-//==========================================================================
-//
-//
-//
-//==========================================================================
-
-FLightIndexBuffer::~FLightIndexBuffer()
-{
-	glBindBuffer(GL_TEXTURE_BUFFER, 0);
-	glDeleteBuffers(1, &mIDBuffer);
-
-	glBindTexture(GL_TEXTURE_BUFFER, 0);
-	glDeleteTextures(1, &mIDTexture);
-}
-
-
-//==========================================================================
-//
-//
-//
-//==========================================================================
-
-void FLightIndexBuffer::AddLight(ADynamicLight *light)
-{
-	if (light->bufferindex >= 0)
-	{
-		mBuffer.Push(light->bufferindex);
-	}
-}
-
-//==========================================================================
-//
-//
-//
-//==========================================================================
-
-void FLightIndexBuffer::SendBuffer()
-{
-	glBindBuffer(GL_TEXTURE_BUFFER, mIDBuffer);
-	glBufferData(GL_TEXTURE_BUFFER, mBuffer.Size() * sizeof (short), &mBuffer[0], GL_STREAM_DRAW);
+	mOverflow = false;
+	mRejected = 0;
+	mCount = mUploaded = 0;
+	glBindBuffer(GL_TEXTURE_BUFFER, mBuffer);
+	glBufferData(GL_TEXTURE_BUFFER, mCapacity * 16, NULL, GL_STREAM_DRAW);
 	glBindBuffer(GL_TEXTURE_BUFFER, 0);
 }
 
-
 //==========================================================================
 //
-//
+// numlights and data are what FDynLightData::Combine produces.
+// Returns the index of the entry, or -1 if the buffer is full. In that
+// case the surface is drawn without lights and the buffer grows for the
+// next view.
 //
 //==========================================================================
 
-void FLightIndexBuffer::BindTexture(int texunit1)
+int FLightBuffer::Add(const int *numlights, const float *data)
 {
-	glActiveTexture(texunit1);
-	glBindTexture(GL_TEXTURE_BUFFER, mIDTexture);
-	glActiveTexture(GL_TEXTURE0);
+	const unsigned int texels = numlights[2];
+	if (mCount + 1 + texels > mCapacity)
+	{
+		mOverflow = true;
+		mRejected += 1 + texels;
+		return -1;
+	}
+	const int index = mCount;
+	float *out = &mData[mCount * 4];
+	out[0] = (float)numlights[0];
+	out[1] = (float)numlights[1];
+	out[2] = (float)numlights[2];
+	out[3] = 0.f;
+	memcpy(out + 4, data, texels * 4 * sizeof(float));
+	mCount += 1 + texels;
+
+	// Without batching, the draw call comes right after this.
+	if (!gl_Batch.IsActive()) DoUpload();
+	return index;
 }
 
+//==========================================================================
+//
+// Sends the entries that were added since the last upload. Must happen
+// before any draw call that uses them.
+//
+//==========================================================================
 
-
-#endif
+void FLightBuffer::DoUpload()
+{
+	glBindBuffer(GL_TEXTURE_BUFFER, mBuffer);
+	glBufferSubData(GL_TEXTURE_BUFFER, mUploaded * 16, (mCount - mUploaded) * 16, &mData[mUploaded * 4]);
+	glBindBuffer(GL_TEXTURE_BUFFER, 0);
+	mUploaded = mCount;
+}

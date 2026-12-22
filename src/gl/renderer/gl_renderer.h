@@ -15,6 +15,7 @@ struct pspdef_t;
 class FShaderManager;
 class GLPortal;
 class FGLThreadManager;
+class FLightBuffer;
 
 enum SectorRenderFlags
 {
@@ -72,6 +73,7 @@ public:
 	FVector3 mCameraPos;
 
 	FFlatVertexBuffer *mVBO;
+	FLightBuffer *mLightBuffer;	// NULL without texture buffer support
 
 
 	FGLRenderer(OpenGLFrameBuffer *fb);

@@ -10,6 +10,8 @@ extern bool gl_shaderactive;
 const int VATTR_GLOWDISTANCE = 15;
 const int VATTR_FOGPARAMS = 14;
 const int VATTR_LIGHTLEVEL = 13; // Korshun.
+const int VATTR_LIGHTINDEX = 12;	// entry in the light buffer, -1 for none
+const int LIGHTBUFFER_TEXTURE_UNIT = 15;
 
 //==========================================================================
 //
@@ -139,6 +141,12 @@ public:
 	int Find(const char *mame);
 	FShader *BindEffect(int effect);
 	void SetActiveShader(FShader *sh);
+
+	// The shaders for dynamic lights compiled. If they didn't, the multipass lights are used.
+	bool LightShadersOK() const
+	{
+		return mTextureEffects.Size() > 0 && mTextureEffects[0]->shader[4] != NULL;
+	}
 
 	FShaderContainer *Get(unsigned int eff)
 	{

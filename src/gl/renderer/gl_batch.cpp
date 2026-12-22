@@ -42,6 +42,7 @@
 #include "gl/renderer/gl_renderer.h"
 #include "gl/renderer/gl_renderstate.h"
 #include "gl/shaders/gl_shader.h"
+#include "gl/dynlights/gl_lightbuffer.h"
 
 // This can be turned off in case there are problems with a driver.
 CVAR(Bool, gl_batching, true, CVAR_ARCHIVE|CVAR_GLOBALCONFIG)
@@ -78,6 +79,7 @@ FRenderBatch::FRenderBatch()
 
 	memset(&mCurrent, 0, sizeof(mCurrent));
 	mCurrent.color[0] = mCurrent.color[1] = mCurrent.color[2] = mCurrent.color[3] = 1.f;
+	mCurrent.lightindex = -1.f;
 
 	// These are the same values as in OpenGLFrameBuffer::InitializeState.
 	mBlend.SrcBlend = GL_SRC_ALPHA;
@@ -228,6 +230,9 @@ void FRenderBatch::End()
 	// The current attributes are undefined after drawing with arrays enabled.
 	glColor4fv(mCurrent.color);
 	glVertexAttrib1f(VATTR_LIGHTLEVEL, mCurrent.lightlevel);
+	glVertexAttrib1f(VATTR_LIGHTINDEX, mCurrent.lightindex);
+	// Things drawn without the batch may use lights that haven't been sent yet.
+	if (GLRenderer->mLightBuffer != NULL) GLRenderer->mLightBuffer->Upload();
 	glVertexAttrib4f(VATTR_FOGPARAMS, mCurrent.fogparams[0], mCurrent.fogparams[1], mCurrent.fogparams[2], 0);
 }
 
@@ -279,6 +284,7 @@ void FRenderBatch::BindArrays()
 	glVertexAttribPointer(VATTR_FOGPARAMS, 3, GL_FLOAT, GL_FALSE, sizeof(FBatchVertex), &BVO->fogparams);
 	glVertexAttribPointer(VATTR_LIGHTLEVEL, 1, GL_FLOAT, GL_FALSE, sizeof(FBatchVertex), &BVO->lightlevel);
 	glVertexAttribPointer(VATTR_GLOWDISTANCE, 2, GL_FLOAT, GL_FALSE, sizeof(FBatchVertex), &BVO->glowdist);
+	glVertexAttribPointer(VATTR_LIGHTINDEX, 1, GL_FLOAT, GL_FALSE, sizeof(FBatchVertex), &BVO->lightindex);
 
 	glEnableClientState(GL_VERTEX_ARRAY);
 	glEnableClientState(GL_TEXTURE_COORD_ARRAY);
@@ -286,6 +292,7 @@ void FRenderBatch::BindArrays()
 	glEnableVertexAttribArray(VATTR_FOGPARAMS);
 	glEnableVertexAttribArray(VATTR_LIGHTLEVEL);
 	glEnableVertexAttribArray(VATTR_GLOWDISTANCE);
+	glEnableVertexAttribArray(VATTR_LIGHTINDEX);
 }
 
 void FRenderBatch::UnbindArrays()
@@ -299,6 +306,7 @@ void FRenderBatch::UnbindArrays()
 	glDisableVertexAttribArray(VATTR_FOGPARAMS);
 	glDisableVertexAttribArray(VATTR_LIGHTLEVEL);
 	glDisableVertexAttribArray(VATTR_GLOWDISTANCE);
+	glDisableVertexAttribArray(VATTR_LIGHTINDEX);
 
 	glBindBuffer(GL_ARRAY_BUFFER, 0);
 	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
@@ -353,6 +361,8 @@ void FRenderBatch::DoFlush()
 	// new vertices fit at mVertexPos, which is where mBatchBase points to.
 	if (vertexsize > 0) Upload(GL_ARRAY_BUFFER, mVertexPos, vertexsize, &mVertices[0]);
 	Upload(GL_ELEMENT_ARRAY_BUFFER, mIndexPos, indexsize, &mIndices[0]);
+	// The lights these primitives use must be in the GL buffer.
+	if (GLRenderer->mLightBuffer != NULL) GLRenderer->mLightBuffer->Upload();
 	glDrawElements(GL_TRIANGLES, mIndexCount, GL_UNSIGNED_INT, (const char *)NULL + mIndexPos);
 
 	mVertexPos += vertexsize;
@@ -390,6 +400,16 @@ void FRenderBatch::FogParams(float factor, float dist, float density)
 	mCurrent.fogparams[0] = factor;
 	mCurrent.fogparams[1] = dist;
 	mCurrent.fogparams[2] = density;
+}
+
+void FRenderBatch::LightIndex(float index)
+{
+	if (index != mCurrent.lightindex)
+	{
+		mAttrKeyValid = false;
+		mCurrent.lightindex = index;
+	}
+	if (!mActive) glVertexAttrib1f(VATTR_LIGHTINDEX, index);
 }
 
 void FRenderBatch::GlowDistance(float top, float bottom)
@@ -480,6 +500,7 @@ const FBatchKey &FRenderBatch::FinishKey(const FBatchKey &inkey, int type)
 		mAttrKey.Add(mCurrent.lightlevel);
 		mAttrKey.Add(mCurrent.glowdist[0]);
 		mAttrKey.Add(mCurrent.glowdist[1]);
+		mAttrKey.Add(mCurrent.lightindex);
 		mAttrKeyValid = true;
 		mLastKeyValid = false;
 	}

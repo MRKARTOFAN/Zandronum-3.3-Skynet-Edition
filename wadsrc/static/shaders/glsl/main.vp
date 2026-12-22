@@ -13,10 +13,18 @@
 	varying float lightlevel;
 #endif
 
+#ifdef LIGHTBUFFER
+	attribute float lightindex_in;
+	varying float lightindex;
+#endif
+
 void main()
 {
 	#ifdef SOFTLIGHT
 		lightlevel = lightlevel_in;
+	#endif
+	#ifdef LIGHTBUFFER
+		lightindex = lightindex_in;
 	#endif
 
 	#ifndef NO_SM4

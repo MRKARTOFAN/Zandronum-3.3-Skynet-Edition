@@ -94,6 +94,7 @@ FGLRenderer::FGLRenderer(OpenGLFrameBuffer *fb)
 	mViewVector = FVector2(0,0);
 	mCameraPos = FVector3(0,0,0);
 	mVBO = NULL;
+	mLightBuffer = NULL;
 	gl_spriteindex = 0;
 	mShaderManager = NULL;
 	glpart2 = glpart = gllight = mirrortexture = NULL;
@@ -108,6 +109,7 @@ void FGLRenderer::Initialize()
 
 	mVBO = new FFlatVertexBuffer;
 	gl_Batch.CreateBuffers();
+	if (gl.flags & RFL_TEXTUREBUFFER) mLightBuffer = new FLightBuffer;
 
 	// [BB] Check if stereo rendering is supported.
 	// This is done only once because such queries can force the driver to wait for its worker thread.
@@ -131,6 +133,8 @@ FGLRenderer::~FGLRenderer()
 	//if (mThreadManager != NULL) delete mThreadManager;
 	if (mShaderManager != NULL) delete mShaderManager;
 	if (mVBO != NULL) delete mVBO;
+	if (mLightBuffer != NULL) delete mLightBuffer;
+	mLightBuffer = NULL;
 	gl_Batch.DeleteBuffers();
 	if (glpart2) delete glpart2;
 	if (glpart) delete glpart;

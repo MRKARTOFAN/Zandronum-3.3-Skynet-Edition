@@ -68,9 +68,23 @@ CUSTOM_CVAR (Bool, gl_lights, true, CVAR_ARCHIVE | CVAR_GLOBALCONFIG | CVAR_NOIN
 	else gl_DeleteAllAttachedLights();
 }
 
-CUSTOM_CVAR (Bool, gl_dynlight_shader, false, CVAR_ARCHIVE | CVAR_GLOBALCONFIG | CVAR_NOINITCALL)
+// Shader lights draw every lit surface once. With a light buffer they don't
+// break batches either, so they are the default now. Without texture buffer
+// support they need a lot of uniforms like before.
+CUSTOM_CVAR (Bool, gl_dynlight_shader, true, CVAR_ARCHIVE | CVAR_GLOBALCONFIG | CVAR_NOINITCALL)
 {
-	if (self && (gl.maxuniforms < 1024 || gl.shadermodel < 4)) self = false;
+	if (self && gl.shadermodel != 0 && !(gl.flags & RFL_TEXTUREBUFFER) && (gl.maxuniforms < 1024 || gl.shadermodel < 4)) self = false;
+}
+
+bool gl_UseShaderLights()
+{
+	return gl_dynlight_shader && gl.shadermodel == 4 && ((gl.flags & RFL_TEXTUREBUFFER) || gl.maxuniforms >= 1024) &&
+		GLRenderer->mShaderManager != NULL && GLRenderer->mShaderManager->LightShadersOK();
+}
+
+bool gl_UseLightBuffer()
+{
+	return gl_UseShaderLights() && GLRenderer->mLightBuffer != NULL;
 }
 
 CVAR (Bool, gl_attachedlights, true, CVAR_ARCHIVE | CVAR_GLOBALCONFIG);

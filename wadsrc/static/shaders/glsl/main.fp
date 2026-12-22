@@ -10,11 +10,17 @@
 //#version 120
 //#extension GL_EXT_gpu_shader4 : enable
 
+#ifdef LIGHTBUFFER
+// The lights of all surfaces; lightindex is this surface's entry (see gl_lightbuffer.cpp).
+uniform samplerBuffer lightbuffer;
+varying float lightindex;
+#else
 uniform ivec3 lightrange;
 #ifndef MAXLIGHTS128
 uniform vec4 lights[256];
 #else
 uniform vec4 lights[128];
+#endif
 #endif
 
 #endif
@@ -219,29 +225,41 @@ void main()
 	
 	
 	#ifdef DYNLIGHT
-		for(int i=0; i<lightrange.x; i+=2)
+		#ifdef LIGHTBUFFER
+		if (lightindex >= 0.0)
 		{
-			vec4 lightpos = lights[i];
-			vec4 lightcolor = lights[i+1];
-			
-			lightcolor.rgb *= max(lightpos.w - distance(pixelpos.xyz, lightpos.xyz),0.0) / lightpos.w;
-			dynlight += lightcolor;
-		}
-		for(int i=lightrange.x; i<lightrange.y; i+=2)
+			int lightbase = int(lightindex + 0.5);
+			ivec3 lightrange = ivec3(texelFetchBuffer(lightbuffer, lightbase).xyz);
+			lightbase++;
+			#define LIGHTDATA(n) texelFetchBuffer(lightbuffer, lightbase + (n))
+		#else
 		{
-			vec4 lightpos = lights[i];
-			vec4 lightcolor = lights[i+1];
-			
-			lightcolor.rgb *= max(lightpos.w - distance(pixelpos.xyz, lightpos.xyz),0.0) / lightpos.w;
-			dynlight -= lightcolor;
-		}
-		for(int i=lightrange.y; i<lightrange.z; i+=2)
-		{
-			vec4 lightpos = lights[i];
-			vec4 lightcolor = lights[i+1];
-			
-			lightcolor.rgb *= max(lightpos.w - distance(pixelpos.xyz, lightpos.xyz),0.0) / lightpos.w;
-			addlight += lightcolor;
+			#define LIGHTDATA(n) lights[n]
+		#endif
+			for(int i=0; i<lightrange.x; i+=2)
+			{
+				vec4 lightpos = LIGHTDATA(i);
+				vec4 lightcolor = LIGHTDATA(i+1);
+				
+				lightcolor.rgb *= max(lightpos.w - distance(pixelpos.xyz, lightpos.xyz),0.0) / lightpos.w;
+				dynlight += lightcolor;
+			}
+			for(int i=lightrange.x; i<lightrange.y; i+=2)
+			{
+				vec4 lightpos = LIGHTDATA(i);
+				vec4 lightcolor = LIGHTDATA(i+1);
+				
+				lightcolor.rgb *= max(lightpos.w - distance(pixelpos.xyz, lightpos.xyz),0.0) / lightpos.w;
+				dynlight -= lightcolor;
+			}
+			for(int i=lightrange.y; i<lightrange.z; i+=2)
+			{
+				vec4 lightpos = LIGHTDATA(i);
+				vec4 lightcolor = LIGHTDATA(i+1);
+				
+				lightcolor.rgb *= max(lightpos.w - distance(pixelpos.xyz, lightpos.xyz),0.0) / lightpos.w;
+				addlight += lightcolor;
+			}
 		}
 		frag.rgb = clamp(frag.rgb + dynlight.rgb, 0.0, 1.4);
 	#endif

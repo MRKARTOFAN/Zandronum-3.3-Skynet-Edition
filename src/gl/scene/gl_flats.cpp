@@ -344,6 +344,19 @@ bool GLFlat::SetupSubsectorLights(bool lightsapplied, subsector_t * sub)
 	int numlights[3];
 
 	lightdata.Combine(numlights, gl.MaxLights());
+	if (gl_UseLightBuffer())
+	{
+		// The shader with lights is already active (see DrawSubsectors). The
+		// subsector only needs to point its vertices at its lights.
+		int index = -1;
+		if (numlights[2] > 0)
+		{
+			draw_dlightf+=numlights[2]/2;
+			index = GLRenderer->mLightBuffer->Add(numlights, &lightdata.arrays[0][0]);
+		}
+		gl_Batch.LightIndex((float)index);
+		return true;
+	}
 	if (numlights[2] > 0)
 	{
 		draw_dlightf+=numlights[2]/2;
@@ -448,9 +461,34 @@ bool GLFlat::DrawWholeSector(int pass, bool istrans, const FPlaneTextureMatrix *
 	return true;
 }
 
+//==========================================================================
+//
+// With the light buffer, a sector whose subsectors have no lights can be
+// drawn as a whole, like without shader lights.
+//
+//==========================================================================
+
+static bool SectorHasLights(sector_t *sector)
+{
+	for (int i = 0; i < sector->subsectorcount; i++)
+	{
+		subsector_t *sub = sector->subsectors[i];
+		if (sub->lighthead[0] != NULL || sub->lighthead[1] != NULL) return true;
+	}
+	return false;
+}
+
 void GLFlat::DrawSubsectors(int pass, bool istrans, const FPlaneTextureMatrix *matrix)
 {
 	bool lightsapplied = false;
+
+	// With the light buffer, all flats of this pass use the shader with lights.
+	const bool lightbuffer = pass == GLPASS_ALL && gl_UseLightBuffer();
+	if (lightbuffer)
+	{
+		gl_RenderState.EnableLight(true);
+		gl_Batch.LightIndex(-1.f);
+	}
 
 	// Everything that goes into the vertices except the subsector itself.
 	FBatchKey flatkey;
@@ -507,7 +545,8 @@ void GLFlat::DrawSubsectors(int pass, bool istrans, const FPlaneTextureMatrix *m
 				index += sub->numlines;
 			}
 		}
-		else if (DrawWholeSector(pass, istrans, matrix, pkey))
+		else if ((pass != GLPASS_ALL || (lightbuffer && !SectorHasLights(sector))) &&
+			DrawWholeSector(pass == GLPASS_ALL ? GLPASS_PLAIN : pass, istrans, matrix, pkey))
 		{
 			// done
 		}
@@ -542,6 +581,7 @@ void GLFlat::DrawSubsectors(int pass, bool istrans, const FPlaneTextureMatrix *m
 		}
 	}
 	gl_RenderState.EnableLight(false);
+	if (lightbuffer) gl_Batch.LightIndex(-1.f);
 }
 
 
@@ -708,7 +748,7 @@ inline void GLFlat::PutFlat(bool fog)
 		{
 			foggy = gl_CheckFog(&Colormap, lightlevel) || level.flags&LEVEL_HASFADETABLE;
 
-			if (gl_lights && !gl_dynlight_shader && GLRenderer->mLightCount)	// Are lights touching this sector?
+			if (gl_lights && !gl_UseShaderLights() && GLRenderer->mLightCount)	// Are lights touching this sector?
 			{
 				for(int i=0;i<sector->subsectorcount;i++) if (sector->subsectors[i]->lighthead[0] != NULL)
 				{
