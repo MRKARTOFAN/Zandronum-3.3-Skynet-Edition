@@ -1886,9 +1886,9 @@ struct FWallKeyBlock
 		fixed_t xoffset, yoffset, xscale, yscale;
 		int id;
 		int masked, transparent, areas;
-		FTexture *tex;
+		unsigned long long tex;	// pointers are kept as 64 bits, so the block is the same on 32 and 64 bits
 	} tex[3];
-	seg_t *seg;
+	unsigned long long seg;
 };
 
 static_assert(sizeof(FWallKeyBlock) == 192, "FWallKeyBlock must have no padding");
@@ -2029,7 +2029,7 @@ static void WallKey(FWallKeyBlock &k, seg_t *seg, sector_t *front, sector_t *bac
 	k.levelflags2 = level.flags2;
 	k.horizlight = level.WallHorizLight;
 	k.vertlight = level.WallVertLight;
-	k.seg = seg;
+	k.seg = (unsigned long long)(size_t)seg;
 
 	side_t *side = seg->sidedef;
 	line_t *line = seg->linedef;
@@ -2047,7 +2047,7 @@ static void WallKey(FWallKeyBlock &k, seg_t *seg, sector_t *front, sector_t *bac
 		k.tex[i].yscale = p.yscale;
 		k.tex[i].id = p.texture.GetIndex();
 		FTexture *tex = TexMan(p.texture);	// the current frame of an animated texture
-		k.tex[i].tex = tex;
+		k.tex[i].tex = (unsigned long long)(size_t)tex;
 		// what's found out about a texture when it's first used
 		k.tex[i].masked = tex != NULL ? tex->bMasked : 0;
 		k.tex[i].transparent = tex != NULL ? tex->gl_info.mIsTransparent : 0;
