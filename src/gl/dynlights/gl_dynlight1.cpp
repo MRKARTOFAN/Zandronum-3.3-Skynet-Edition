@@ -76,10 +76,17 @@ CUSTOM_CVAR (Bool, gl_dynlight_shader, true, CVAR_ARCHIVE | CVAR_GLOBALCONFIG | 
 	if (self && gl.shadermodel != 0 && !(gl.flags & RFL_TEXTUREBUFFER) && (gl.maxuniforms < 1024 || gl.shadermodel < 4)) self = false;
 }
 
+// Mods with their own main shader or with texture shaders that do their own
+// lighting look different with shader lights (their light code runs) than
+// with the light passes, which were the default before. They get the light
+// passes, unless this is on.
+CVAR (Bool, gl_modshaderlights, false, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
+
 bool gl_UseShaderLights()
 {
 	return gl_dynlight_shader && gl.shadermodel == 4 && ((gl.flags & RFL_TEXTUREBUFFER) || gl.maxuniforms >= 1024) &&
-		GLRenderer->mShaderManager != NULL && GLRenderer->mShaderManager->LightShadersOK();
+		GLRenderer->mShaderManager != NULL && GLRenderer->mShaderManager->LightShadersOK() &&
+		(GLRenderer->mShaderManager->LightBufferOK() || gl_modshaderlights);
 }
 
 bool gl_UseLightBuffer()
