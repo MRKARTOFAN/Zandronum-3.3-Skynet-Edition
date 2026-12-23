@@ -929,6 +929,8 @@ sector_t * FGLRenderer::RenderViewpoint (AActor * camera, GL_IRECT * bounds, flo
 
 	sector_t * retval;
 	gl_LinkQueuedLights();
+	extern unsigned gl_spritelightframe;
+	gl_spritelightframe++;	// the lights may have changed: sprite light lists are made again
 	R_SetupFrame (camera);
 	SetViewArea();
 	if (mLightBuffer != NULL) mLightBuffer->Begin();

@@ -103,6 +103,8 @@ public:
 	fixed_t m_linkedRadius;		// the radius that was used by the last LinkLight call
 	FLightNode * touching_subsectors;
 	unsigned m_relinkSlot;		// place in the relink queue + 1, 0 if not in it
+	unsigned m_spriteLightFrame;	// sprite lighting: worked out for this viewpoint (see gl_spritelight.cpp)
+	unsigned m_spriteLightIndex;
 
 	void QueueRelink();
 	void DequeueRelink();

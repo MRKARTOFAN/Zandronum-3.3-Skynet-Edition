@@ -63,10 +63,146 @@
 //
 //==========================================================================
 
+//==========================================================================
+//
+// A subsector's lights for sprites, made once per viewpoint. With hundreds
+// of lights in an area (a fireball storm) every sprite there went through
+// all of them in the linked lists, reading each light object. The list here
+// has what that loop reads, in the same order, so the result is the same to
+// the last bit; and most lights are out of reach, which a cheap check finds.
+//
+//==========================================================================
+
+struct FSpriteLightEntry
+{
+	fixed_t x, y, z;
+	float radius;
+	float r, g, b;
+	AActor *target;		// for lights that don't light their owner, else NULL
+};
+
+struct FSubsectorSpriteLights
+{
+	unsigned frame;
+	unsigned start, count;
+};
+
+static TArray<FSpriteLightEntry> SpriteLightEntries;	// per subsector, see FSubsectorSpriteLights
+static TArray<FSpriteLightEntry> SpriteLights;		// per light, see ADynamicLight::m_spriteLightIndex
+static TArray<FSubsectorSpriteLights> SpriteLightSubsectors;
+static unsigned SpriteLightEntriesFrame;
+unsigned gl_spritelightframe = 1;	// FGLRenderer::RenderViewpoint counts it up
+
+static const FSubsectorSpriteLights &GetSubsectorSpriteLights(subsector_t *subsec, float lights_size)
+{
+	if (SpriteLightSubsectors.Size() != (unsigned)numsubsectors)
+	{
+		SpriteLightSubsectors.Resize(numsubsectors);
+		for (int i = 0; i < numsubsectors; i++) SpriteLightSubsectors[i].frame = 0;
+	}
+	if (SpriteLightEntriesFrame != gl_spritelightframe)
+	{
+		SpriteLightEntries.Clear();
+		SpriteLights.Clear();
+		SpriteLightEntriesFrame = gl_spritelightframe;
+	}
+	FSubsectorSpriteLights &sl = SpriteLightSubsectors[subsec - subsectors];
+	if (sl.frame != gl_spritelightframe)
+	{
+		sl.frame = gl_spritelightframe;
+		sl.start = SpriteLightEntries.Size();
+		for (int j = 0; j < 2; j++)
+		{
+			for (FLightNode *node = subsec->lighthead[j]; node != NULL; node = node->nextLight)
+			{
+				// Each light is worked out once per viewpoint, the subsectors copy it.
+				ADynamicLight *light = node->lightsource;
+				if (light->m_spriteLightFrame != gl_spritelightframe)
+				{
+					light->m_spriteLightFrame = gl_spritelightframe;
+					if (light->flags2 & MF2_DORMANT)
+					{
+						light->m_spriteLightIndex = ~0u;
+						continue;
+					}
+					FSpriteLightEntry e;
+					e.x = light->x;
+					e.y = light->y;
+					e.z = light->z;
+					e.radius = light->GetRadius() * lights_size;
+					float lr = light->GetRed() / 255.0f * gl_lights_intensity;
+					float lg = light->GetGreen() / 255.0f * gl_lights_intensity;
+					float lb = light->GetBlue() / 255.0f * gl_lights_intensity;
+					if (light->IsSubtractive())
+					{
+						float bright = FVector3(lr, lg, lb).Length();
+						lr = (bright - lr) * -1;
+						lg = (bright - lg) * -1;
+						lb = (bright - lb) * -1;
+					}
+					e.r = lr;
+					e.g = lg;
+					e.b = lb;
+					e.target = (light->flags4 & MF4_DONTLIGHTSELF) ? (AActor *)light->target : NULL;
+					light->m_spriteLightIndex = SpriteLights.Push(e);
+				}
+				if (light->m_spriteLightIndex != ~0u) SpriteLightEntries.Push(SpriteLights[light->m_spriteLightIndex]);
+			}
+		}
+		sl.count = SpriteLightEntries.Size() - sl.start;
+	}
+	return sl;
+}
+
+static void DesaturateSpriteLight(int desaturation, float *out)
+{
+	// Desaturate dynamic lighting if applicable
+	if (desaturation>0 && desaturation<=CM_DESAT31)
+	{
+		float gray=(out[0]*77 + out[1]*143 + out[2]*37)/257;
+
+		out[0]= (out[0]*(31-desaturation)+ gray*desaturation)/31;
+		out[1]= (out[1]*(31-desaturation)+ gray*desaturation)/31;
+		out[2]= (out[2]*(31-desaturation)+ gray*desaturation)/31;
+	}
+}
+
 bool gl_GetSpriteLight(AActor *self, fixed_t x, fixed_t y, fixed_t z, subsector_t * subsec, int desaturation, float * out, line_t *line, int side)
 {
 	// [AK] Take care of gl_lights_size and ZADF_FORCE_VIDEO_DEFAULTS.
 	OVERRIDE_LIGHTS_SIZE_IF_NECESSARY
+
+	if (line == NULL)
+	{
+		const FSubsectorSpriteLights &sl = GetSubsectorSpriteLights(subsec, gl_lights_size);
+		const FSpriteLightEntry *e = sl.count > 0 ? &SpriteLightEntries[sl.start] : NULL;
+		bool changed = false;
+		out[0] = out[1] = out[2] = 0;
+		for (unsigned i = 0; i < sl.count; i++, e++)
+		{
+			if (e->target != NULL && e->target == self) continue;
+			const float dx = FIXED2FLOAT(x - e->x), dy = FIXED2FLOAT(y - e->y), dz = FIXED2FLOAT(z - e->z);
+			// Far out of reach on one axis: the distance below can't be smaller
+			// than the radius (with room to spare for rounding).
+			const float reach = e->radius * 1.001f + 1.f;
+			if (fabsf(dx) > reach || fabsf(dy) > reach || fabsf(dz) > reach) continue;
+			float dist = FVector3(dx, dy, dz).Length();
+			float radius = e->radius;
+			if (dist < radius)
+			{
+				float frac = 1.0f - (dist / radius);
+				if (frac > 0)
+				{
+					out[0] += e->r * frac;
+					out[1] += e->g * frac;
+					out[2] += e->b * frac;
+					changed = true;
+				}
+			}
+		}
+		DesaturateSpriteLight(desaturation, out);
+		return changed;
+	}
 
 	ADynamicLight *light;
 	float frac, lr, lg, lb;
@@ -128,15 +264,7 @@ bool gl_GetSpriteLight(AActor *self, fixed_t x, fixed_t y, fixed_t z, subsector_
 		}
 	}
 
-	// Desaturate dynamic lighting if applicable
-	if (desaturation>0 && desaturation<=CM_DESAT31)
-	{
-		float gray=(out[0]*77 + out[1]*143 + out[2]*37)/257;
-
-		out[0]= (out[0]*(31-desaturation)+ gray*desaturation)/31;
-		out[1]= (out[1]*(31-desaturation)+ gray*desaturation)/31;
-		out[2]= (out[2]*(31-desaturation)+ gray*desaturation)/31;
-	}
+	DesaturateSpriteLight(desaturation, out);
 	return changed;
 }
 
