@@ -99,6 +99,15 @@ private:
 	friend class DObject;
 
 	DThinker *NextThinker, *PrevThinker;
+
+public:
+	// Where FThinkerIterator (all thinking statnums) meets this thinker: the
+	// list's place in its order (-1 for lists it doesn't search), and when the
+	// thinker was put into it. Lists only ever add at the tail, so within one
+	// list a later ListSeq is further back. Set by FThinkerList::AddTail.
+	int ListOrder;
+	unsigned long long ListSeq;
+	bool IsInList() const { return NextThinker != NULL; }
 };
 
 class FThinkerIterator

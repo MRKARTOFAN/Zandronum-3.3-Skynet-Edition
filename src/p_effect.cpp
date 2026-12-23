@@ -34,6 +34,7 @@
 ** more useful.
 */
 
+#include <algorithm>
 #include "doomtype.h"
 #include "doomstat.h"
 #include "i_system.h"
@@ -351,6 +352,33 @@ static void GenerateShowSpawnFountain ( FPlayerStart &ts, const int color, const
 //
 // Run effects on all actors in the world
 //
+static TArray<AActor *> EffectActors;
+
+void P_TrackEffects (AActor *actor)
+{
+	if (actor->effects != 0 && actor->EffectSlot == 0)
+	{
+		actor->EffectSlot = EffectActors.Push(actor) + 1;
+	}
+}
+
+void P_UntrackEffects (AActor *actor)
+{
+	if (actor->EffectSlot == 0) return;
+	const unsigned i = actor->EffectSlot - 1;
+	AActor *last = EffectActors.Last();
+	EffectActors[i] = last;
+	last->EffectSlot = i + 1;
+	EffectActors.Pop();
+	actor->EffectSlot = 0;
+}
+
+static bool ThinkerOrderLess(const AActor *a, const AActor *b)
+{
+	if (a->ListOrder != b->ListOrder) return a->ListOrder < b->ListOrder;
+	return a->ListSeq < b->ListSeq;
+}
+
 void P_RunEffects ()
 {
 	if (players[consoleplayer].camera == NULL) return;
@@ -358,10 +386,28 @@ void P_RunEffects ()
 	int	pnum = int(players[consoleplayer].camera->Sector - sectors) * numsectors;
 
 	AActor *actor;
-	TThinkerIterator<AActor> iterator;
 
-	while ( (actor = iterator.Next ()) )
+	// This used to walk all thinkers, which is slow with thousands of actors.
+	// Only the tracked ones can have effects; they're visited in the order the
+	// thinker iterator would visit them, as P_RunEffect uses M_Random.
+	static TArray<AActor *> visit;
+	visit.Clear();
+	for (unsigned i = 0; i < EffectActors.Size(); i++)
 	{
+		actor = EffectActors[i];
+		if (actor->effects == 0)
+		{
+			P_UntrackEffects(actor);	// tracked again when it gets effects
+			i--;
+			continue;
+		}
+		if (actor->ListOrder >= 0 && actor->IsInList()) visit.Push(actor);
+	}
+	if (visit.Size() > 1) std::sort(&visit[0], &visit[0] + visit.Size(), ThinkerOrderLess);
+
+	for (unsigned i = 0; i < visit.Size(); i++)
+	{
+		actor = visit[i];
 		if (actor->effects)
 		{
 			// Only run the effect if the actor is potentially visible

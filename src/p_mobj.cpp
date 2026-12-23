@@ -396,6 +396,8 @@ void AActor::Serialize (FArchive &arc)
 		LinkToWorld (Sector);
 		AddToHash ();
 		SetShade (fillcolor);
+		EffectSlot = 0;
+		P_TrackEffects(this);		// effects from the savegame
 		if (player)
 		{
 			if (playeringame[player - players] && 
@@ -4954,6 +4956,8 @@ AActor *AActor::StaticSpawn (const PClass *type, fixed_t ix, fixed_t iy, fixed_t
 	AActor *actor;
 	
 	actor = static_cast<AActor *>(const_cast<PClass *>(type)->CreateNew ());
+	actor->EffectSlot = 0;		// copied from the defaults
+	P_TrackEffects(actor);		// effects from the defaults
 
 	// Set default dialogue
 	actor->ConversationRoot = GetConversation(actor->GetClass()->TypeName);
@@ -5368,6 +5372,8 @@ bool AActor::IsActive( void ) const
 
 void AActor::Destroy ()
 {
+	P_UntrackEffects(this);
+
 	// [BC/BB] Free it's network ID.
 	g_ActorNetIDList.freeID ( NetID );
 

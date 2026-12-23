@@ -64,6 +64,7 @@ void AParticleFountain::Activate (AActor *activator)
 	Super::Activate (activator);
 	effects &= ~FX_FOUNTAINMASK;
 	effects |= health << FX_FOUNTAINSHIFT;
+	P_TrackEffects(this);
 }
 
 void AParticleFountain::Deactivate (AActor *activator)

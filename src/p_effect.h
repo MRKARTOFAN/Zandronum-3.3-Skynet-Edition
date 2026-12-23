@@ -87,6 +87,11 @@ void P_ThinkParticles (void);
 void P_InitEffects (void);
 void P_RunEffects (void);
 
+// P_RunEffects only looks at actors that may have effects. Everything that can
+// make an actor's effects non-zero calls P_TrackEffects afterwards.
+void P_TrackEffects (AActor *actor);
+void P_UntrackEffects (AActor *actor);
+
 void P_RunEffect (AActor *actor, int effects);
 
 void P_DrawRailTrail (AActor *source, const FVector3 &start, const FVector3 &end, int color1, int color2, float maxdiff = 0, int flags = 0, const PClass *spawnclass = NULL, angle_t angle = 0, int duration = 35, float sparsity = 1.0, float drift = 1.0);

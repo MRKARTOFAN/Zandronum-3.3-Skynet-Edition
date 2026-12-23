@@ -2186,10 +2186,12 @@ void APowerRespawnInvulnerable::InitEffect ()
 		case 1:
 			Owner->RenderStyle = STYLE_Translucent;
 			Owner->effects |= FX_VISIBILITYFLICKER;
+			P_TrackEffects(Owner);
 			break;
 
 		case 2:
 			Owner->effects |= FX_RESPAWNINVUL;	// [RH] special effect
+			P_TrackEffects(Owner);
 			break;
 	}
 }

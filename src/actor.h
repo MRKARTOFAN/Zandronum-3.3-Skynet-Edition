@@ -977,6 +977,7 @@ public:
 	DWORD			renderflags;		// Different rendering flags
 	FTextureID		picnum;				// Draw this instead of sprite if valid
 	DWORD			effects;			// [RH] see p_effect.h
+	unsigned		EffectSlot;			// place in the list of actors that may have effects + 1 (see P_TrackEffects)
 	fixed_t			alpha;
 	DWORD			fillcolor;			// Color to draw when STYLE_Shaded
 

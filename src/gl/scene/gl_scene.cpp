@@ -1137,6 +1137,11 @@ void FGLRenderer::WriteSavePic (player_t *player, FILE *file, int width, int hei
 	TThinkerIterator<ADynamicLight> it(STAT_DLIGHT);
 	GLRenderer->mLightCount = ((it.Next()) != NULL);
 
+	// The particle lists are from the last drawn frame. Particles that were
+	// freed and reused since then can make them loop forever (a hang that
+	// eats all memory when saving with many particles flying).
+	P_FindParticleSubsectors ();
+
 	sector_t *viewsector = RenderViewpoint(players[consoleplayer].camera, &bounds, 
 								FieldOfView * 360.0f / FINEANGLES, 1.6f, 1.6f, true, false);
 	glDisable(GL_STENCIL_TEST);

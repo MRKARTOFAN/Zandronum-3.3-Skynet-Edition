@@ -41,6 +41,7 @@
 #include "gi.h"
 #include "g_level.h"
 #include "actor.h"
+#include "p_effect.h"
 #include "info.h"
 #include "sc_man.h"
 #include "tarray.h"
@@ -4658,6 +4659,7 @@ DEFINE_ACTION_FUNCTION_PARAMS(AActor, A_ChangeFlag)
 
 			if (linkchange) self->UnlinkFromWorld();
 			ModActorFlag(self, fd, expression);
+			P_TrackEffects(self);	// the flag can be one of the effects
 			if (linkchange) self->LinkToWorld();
 
 			// [BB] Let the clients know about the flag change.

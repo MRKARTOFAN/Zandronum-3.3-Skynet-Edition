@@ -58,9 +58,20 @@ FThinkerList DThinker::Thinkers[MAX_STATNUM+2];
 FThinkerList DThinker::FreshThinkers[MAX_STATNUM+1];
 bool DThinker::bSerialOverride = false;
 
+static unsigned long long ThinkerListSeq;
+
 void FThinkerList::AddTail(DThinker *thinker)
 {
 	assert(thinker->PrevThinker == NULL && thinker->NextThinker == NULL);
+	{
+		// See DThinker::ListOrder. The iterator goes from STAT_FIRST_THINKING
+		// to MAX_STATNUM, each statnum's list first and then its fresh list.
+		int stat = -1, fresh = 0;
+		if (this >= &DThinker::Thinkers[0] && this < &DThinker::Thinkers[MAX_STATNUM + 2]) stat = int(this - DThinker::Thinkers);
+		else if (this >= &DThinker::FreshThinkers[0] && this < &DThinker::FreshThinkers[MAX_STATNUM + 1]) stat = int(this - DThinker::FreshThinkers), fresh = 1;
+		thinker->ListOrder = (stat >= STAT_FIRST_THINKING && stat <= MAX_STATNUM) ? (stat - STAT_FIRST_THINKING) * 2 + fresh : -1;
+		thinker->ListSeq = ++ThinkerListSeq;
+	}
 	assert(!(thinker->ObjectFlags & OF_EuthanizeMe));
 	if (Sentinel == NULL)
 	{
