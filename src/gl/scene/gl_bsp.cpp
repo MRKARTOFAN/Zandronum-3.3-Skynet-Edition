@@ -327,9 +327,9 @@ static inline void WalkMarkMapped(FWalker &w, line_t *line)
 CVAR(Bool, gl_setupthread, true, CVAR_ARCHIVE|CVAR_GLOBALCONFIG)
 EXTERN_CVAR(Bool, gl_seamless)
 
-// Threads that make walls for the setup thread (see FSetupThread).
-// -1: one per spare core, up to 3. 0: none.
-CUSTOM_CVAR(Int, gl_wallthreads, -1, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
+// Threads that make walls and sprites for the setup thread (see
+// FSetupThread). -1: one per spare core, up to 3. 0: none.
+CUSTOM_CVAR(Int, gl_helperthreads, -1, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 {
 	if (self < -1) self = -1;
 	else if (self > 7) self = 7;
@@ -337,24 +337,24 @@ CUSTOM_CVAR(Int, gl_wallthreads, -1, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 
 enum
 {
-	WALLHELPER_AUTOMAX = 3,		// most wall threads gl_wallthreads -1 uses
-	WALLHELPER_MAX = 7
+	HELPER_AUTOMAX = 3,		// most helper threads gl_helperthreads -1 uses
+	HELPER_MAX = 7
 };
 
-thread_local bool gl_insetuphelper;	// this thread is a wall thread
+thread_local bool gl_insetuphelper;	// this thread is a helper thread
 
 static int WalkCores();
 static int WalkThreadCount();
 
-// Wall threads for a scene. The cores the walk can use (the main thread and
-// the walkers of a split walk) and the setup thread come first.
-static int WallHelperCount()
+// Helper threads for a scene. The cores the walk can use (the main thread
+// and the walkers of a split walk) and the setup thread come first.
+static int HelperCount()
 {
-	if (gl_wallthreads == 0) return 0;
+	if (gl_helperthreads == 0) return 0;
 	const int cores = WalkCores();
-	int n = gl_wallthreads < 0 ? MIN<int>(cores - 1 - WalkThreadCount(), WALLHELPER_AUTOMAX) : (int)gl_wallthreads;
+	int n = gl_helperthreads < 0 ? MIN<int>(cores - 1 - WalkThreadCount(), HELPER_AUTOMAX) : (int)gl_helperthreads;
 	n = MIN<int>(n, cores - 2);
-	n = MIN<int>(n, WALLHELPER_MAX);
+	n = MIN<int>(n, HELPER_MAX);
 	return MAX(n, 0);
 }
 
@@ -441,12 +441,15 @@ class FSetupThread
 		sector_t backbuf;
 	};
 
-	// What became of a wall job (see the wall threads below)
-	struct FWallResult
+	struct FSpriteSplit;
+
+	// What became of a job (see the helper threads below)
+	struct FJobResult
 	{
 		std::atomic<unsigned> state;
 		unsigned short helper;
 		unsigned start, count;
+		FSpriteSplit *split;
 	};
 
 	// The jobs of one walker. A scene has one stream, or one per walker if
@@ -464,17 +467,17 @@ class FSetupThread
 		std::atomic<unsigned> mPublished;
 		std::atomic<bool> mFinished;
 		char mPad2[64];
-		std::atomic<unsigned> mHelperCursor;	// the next job for the wall threads
+		std::atomic<unsigned> mHelperCursor;	// the next job for the helper threads
 		char mPadH[64];
 		FSetupJob *mChunks[MAXCHUNKS];
-		FWallResult *mResults[MAXCHUNKS];
+		FJobResult *mResults[MAXCHUNKS];
 
 		FSetupJob &Job(unsigned i)
 		{
 			return mChunks[i >> CHUNKBITS][i & (CHUNKSIZE - 1)];
 		}
 
-		FWallResult &Result(unsigned i)
+		FJobResult &Result(unsigned i)
 		{
 			return mResults[i >> CHUNKBITS][i & (CHUNKSIZE - 1)];
 		}
@@ -509,31 +512,45 @@ class FSetupThread
 
 	//======================================================================
 	//
-	// Wall threads
+	// Helper threads
 	//
-	// Making walls (GLWall::Process) is most of the setup thread's work. With
-	// spare cores, helper threads make walls ahead of it: each takes the next
-	// wall job of the scene, makes it and keeps what it would have put into
-	// the draw lists. When the setup thread comes to that job, it copies what
-	// was kept into the draw lists, so everything still goes in in the same
-	// order as without the helpers. A job no helper has started yet is made
+	// Making walls (GLWall::Process) and sprites (GLSprite::Process) is most
+	// of the setup thread's work. With spare cores, helper threads do it
+	// ahead of the setup thread and keep what would have gone into the draw
+	// lists. When the setup thread comes to that job, it copies what was
+	// kept into the draw lists, so everything still goes in in the same
+	// order as without the helpers. A job no helper has started yet is done
 	// by the setup thread itself, so it never waits for one that hasn't
 	// started.
 	//
-	// A wall that would create or change something shared (portals, the
-	// missing texture lists, skies, a texture's first use, seamless vertex
-	// heights) stops on the helper with FSetupHelperAbort, and the setup
-	// thread makes it again. Flats, sprites and polyobject walls are made by
-	// the setup thread as before.
+	// The things of one sector are one job, and a sector can hold thousands
+	// of them. So a helper that takes a big sprite job lists its things and
+	// splits them into chunks, which all helpers and the setup thread take
+	// one by one. The setup thread puts the chunks into the draw lists in
+	// order. Sprites get their sort index (GLRenderer->gl_spriteindex) when
+	// they're put into the draw lists, so they sort as before.
+	//
+	// A wall or sprite that would create or change something shared
+	// (portals, the missing texture lists, skies, a texture's first use,
+	// seamless vertex heights) stops on the helper with FSetupHelperAbort,
+	// and the setup thread does that job or chunk again. Flats, particles,
+	// sector stack portals and polyobject walls are made by the setup thread
+	// as before.
 	//
 	//======================================================================
 
 	enum
 	{
-		RESULT_FREE,		// nobody has started this job
-		RESULT_BUSY,		// someone is making it
-		RESULT_KEPT,		// a helper made it and kept the walls
-		RESULT_RETRY		// the setup thread must make it
+		RESULT_FREE,		// nobody has started this job or chunk
+		RESULT_BUSY,		// someone is doing it
+		RESULT_KEPT,		// a helper did it and kept the walls or sprites
+		RESULT_RETRY,		// the setup thread must do it
+		RESULT_SPLIT		// sprite job: split into chunks, see FSpriteSplit
+	};
+
+	enum
+	{
+		SPRITECHUNK = 32	// things per chunk
 	};
 
 	struct FWallRecord
@@ -542,45 +559,149 @@ class FSetupThread
 		int list;
 	};
 
-	struct FWallHelper : public FWallSink
+	struct FSpriteRecord
+	{
+		GLSprite sprite;
+		int list;
+	};
+
+	// What helpers keep, in chunks that never move
+	template<class T> struct FRecords
 	{
 		enum
 		{
-			RECORDBITS = 9,
-			RECORDCHUNK = 1 << RECORDBITS,
-			MAXRECORDCHUNKS = 2048		// a million walls per scene
+			BITS = 9,
+			CHUNK = 1 << BITS,
+			MAXCHUNKS = 2048		// a million per scene
 		};
 
-		FWallRecord *mRecords[MAXRECORDCHUNKS];
-		unsigned mCount;		// walls kept in this scene
+		T *mChunks[MAXCHUNKS];
+		unsigned mCount;
+
+		FRecords() : mCount(0)
+		{
+			memset(mChunks, 0, sizeof(mChunks));
+		}
+
+		T &Get(unsigned i)
+		{
+			return mChunks[i >> BITS][i & (CHUNK - 1)];
+		}
+
+		T &Add()
+		{
+			const unsigned c = mCount >> BITS;
+			if (c >= MAXCHUNKS) throw FSetupHelperAbort();
+			if (mChunks[c] == NULL) mChunks[c] = new T[CHUNK];
+			return mChunks[c][mCount++ & (CHUNK - 1)];
+		}
+	};
+
+	// Memory for the thing lists of split sprite jobs. It's used again in
+	// every scene and never moves while a scene is made.
+	struct FByteArena
+	{
+		struct Block
+		{
+			char *mem;
+			size_t size;
+		};
+		TArray<Block> mBlocks;
+		unsigned mCurrent;
+		size_t mUsed;
+
+		FByteArena() : mCurrent(0), mUsed(0) {}
+
+		void Reset()
+		{
+			mCurrent = 0;
+			mUsed = 0;
+		}
+
+		void *Alloc(size_t n)
+		{
+			n = (n + 63) & ~size_t(63);
+			while (mCurrent < mBlocks.Size())
+			{
+				if (mUsed + n <= mBlocks[mCurrent].size)
+				{
+					void *p = mBlocks[mCurrent].mem + mUsed;
+					mUsed += n;
+					return p;
+				}
+				mCurrent++;
+				mUsed = 0;
+			}
+			Block b;
+			b.size = MAX<size_t>(n, 256 * 1024);
+			b.mem = new char[b.size];
+			mBlocks.Push(b);
+			mCurrent = mBlocks.Size() - 1;
+			mUsed = n;
+			return b.mem;
+		}
+	};
+
+	struct FChunkResult
+	{
+		std::atomic<unsigned> state;
+		unsigned short helper;
+		unsigned start, count;
+	};
+
+	// A big sprite job, split into chunks of SPRITECHUNK things
+	struct FSpriteSplit
+	{
+		const FSetupJob *job;
+		AActor **things;
+		unsigned numthings;
+		unsigned numchunks;
+		FChunkResult *chunks;
+		std::atomic<unsigned> next;		// the next chunk for the helpers
+	};
+
+	struct FHelper : public FSetupSink
+	{
+		FRecords<FWallRecord> mWalls;
+		FRecords<FSpriteRecord> mSprites;
+		FByteArena mArena;
+		int mSpriteIndex;		// stand-in sort indices: negative, one per sprite made
 		int mIndex;
 		std::thread *mThread;
 		FContext mContext;
 
-		FWallHelper(int index) : mCount(0), mIndex(index), mThread(NULL)
+		FHelper(int index) : mSpriteIndex(0), mIndex(index), mThread(NULL) {}
+
+		void BeginScene()
 		{
-			memset(mRecords, 0, sizeof(mRecords));
+			mWalls.mCount = 0;
+			mSprites.mCount = 0;
+			mArena.Reset();
+			mSpriteIndex = 0;
 		}
 
-		FWallRecord &Record(unsigned i)
-		{
-			return mRecords[i >> RECORDBITS][i & (RECORDCHUNK - 1)];
-		}
-
-		// PutWall calls this instead of putting the wall into a draw list.
+		// PutWall and PutSprite call these instead of putting it into a draw list.
 		virtual void Add(GLWall *wall, int list)
 		{
-			const unsigned c = mCount >> RECORDBITS;
-			if (c >= MAXRECORDCHUNKS) throw FSetupHelperAbort();
-			if (mRecords[c] == NULL) mRecords[c] = new FWallRecord[RECORDCHUNK];
-			FWallRecord &r = mRecords[c][mCount & (RECORDCHUNK - 1)];
+			FWallRecord &r = mWalls.Add();
 			r.wall = *wall;
 			r.list = list;
-			mCount++;
+		}
+
+		virtual void AddSprite(GLSprite *sprite, int list)
+		{
+			FSpriteRecord &r = mSprites.Add();
+			r.sprite = *sprite;
+			r.list = list;
+		}
+
+		virtual int NextSpriteIndex()
+		{
+			return --mSpriteIndex;	// starts again in every scene
 		}
 	};
 
-	FWallHelper *mHelpers[WALLHELPER_MAX];
+	FHelper *mHelpers[HELPER_MAX];
 	int mNumHelpers;			// threads started
 	int mHelperCount;			// helpers working in the current scene
 	bool mHelpersOn;			// the current scene uses helpers
@@ -588,26 +709,34 @@ class FSetupThread
 	std::atomic<unsigned> mHelperScene;
 	std::atomic<bool> mHelperStop;
 	std::atomic<int> mHelpersActive;
+	std::atomic<FSpriteSplit *> mActiveSplit;	// the newest split sprite job
 	char mPad6[64];
 	std::mutex mHelperMutex;
 	std::condition_variable mHelperWake;
 	int mHelpersSleeping;
 
-	static bool HelperCanMake(const FSetupJob &job)
+	static bool HelperCanDo(const FSetupJob &job)
 	{
+		if (job.type == FSetupJob::Sprites) return true;
 		return job.type == FSetupJob::Wall && !(((seg_t *)job.data)->sidedef->Flags & WALLF_POLYOBJ);
 	}
 
+	// The front sector of a job, made with the given buffers
+	static sector_t *JobFront(const FSetupJob &job, FContext &ctx)
+	{
+		in_area = (area_t)job.viewarea;
+		if (job.frontfake) return gl_FakeFlat(job.front, &ctx.frontbuf, (area_t)job.frontarea, false);
+		return job.front;
+	}
+
 	// A helper makes a wall job and keeps the walls.
-	void HelperMake(FWallHelper *h, const FSetupJob &job, FWallResult &r)
+	void HelperWall(FHelper *h, const FSetupJob &job, FJobResult &r)
 	{
 		r.helper = (unsigned short)h->mIndex;
-		r.start = h->mCount;
+		r.start = h->mWalls.mCount;
 		try
 		{
-			in_area = (area_t)job.viewarea;
-			sector_t *front = job.front;
-			if (job.frontfake) front = gl_FakeFlat(job.front, &h->mContext.frontbuf, (area_t)job.frontarea, false);
+			sector_t *front = JobFront(job, h->mContext);
 			sector_t *back;
 			switch (job.backtype)
 			{
@@ -620,27 +749,112 @@ class FSetupThread
 			GLWall wall;
 			wall.sub = job.sub;
 			wall.Process((seg_t *)job.data, front, back);
-			r.count = h->mCount - r.start;
+			r.count = h->mWalls.mCount - r.start;
 			r.state.store(RESULT_KEPT, std::memory_order_release);
 		}
 		catch (...)
 		{
 			// FSetupHelperAbort, or an error the setup thread will get again
-			h->mCount = r.start;
+			h->mWalls.mCount = r.start;
 			r.state.store(RESULT_RETRY, std::memory_order_release);
 		}
 	}
 
-	// Takes the next jobs of the scene, in order, until the scene is done.
-	void HelperWork(FWallHelper *h)
+	// A helper makes sprites of things[first..last) and keeps them.
+	// Returns false if the setup thread must make them.
+	bool HelperSprites(FHelper *h, const FSetupJob &job, AActor **things, unsigned first, unsigned last, unsigned &start, unsigned &count)
 	{
-		h->mCount = 0;
+		start = h->mSprites.mCount;
+		try
+		{
+			sector_t *front = JobFront(job, h->mContext);
+			for (unsigned i = first; i < last; i++) GLRenderer->ProcessSprite(things[i], front);
+			count = h->mSprites.mCount - start;
+			return true;
+		}
+		catch (...)
+		{
+			h->mSprites.mCount = start;
+			return false;
+		}
+	}
+
+	// Does one chunk of a split sprite job. False if there was none left.
+	bool HelperChunk(FHelper *h, FSpriteSplit *sp)
+	{
+		const unsigned c = sp->next.fetch_add(1, std::memory_order_relaxed);
+		if (c >= sp->numchunks)
+		{
+			FSpriteSplit *expected = sp;
+			mActiveSplit.compare_exchange_strong(expected, NULL, std::memory_order_acq_rel);
+			return false;
+		}
+		FChunkResult &cr = sp->chunks[c];
+		unsigned expected = RESULT_FREE;
+		if (!cr.state.compare_exchange_strong(expected, RESULT_BUSY, std::memory_order_acq_rel)) return true;	// the setup thread has it
+		cr.helper = (unsigned short)h->mIndex;
+		const unsigned first = c * SPRITECHUNK;
+		const unsigned last = MIN(first + SPRITECHUNK, sp->numthings);
+		const bool kept = HelperSprites(h, *sp->job, sp->things, first, last, cr.start, cr.count);
+		cr.state.store(kept ? RESULT_KEPT : RESULT_RETRY, std::memory_order_release);
+		return true;
+	}
+
+	// A helper takes a sprite job: a small one is made at once, a big one
+	// is split into chunks.
+	void HelperSpriteJob(FHelper *h, const FSetupJob &job, FJobResult &r)
+	{
+		unsigned n = 0;
+		for (AActor *thing = job.sub->sector->thinglist; thing; thing = thing->snext) n++;
+		if (n <= SPRITECHUNK)
+		{
+			r.helper = (unsigned short)h->mIndex;
+			AActor *things[SPRITECHUNK];
+			unsigned i = 0;
+			for (AActor *thing = job.sub->sector->thinglist; thing; thing = thing->snext) things[i++] = thing;
+			const bool kept = HelperSprites(h, job, things, 0, n, r.start, r.count);
+			r.state.store(kept ? RESULT_KEPT : RESULT_RETRY, std::memory_order_release);
+			return;
+		}
+		FSpriteSplit *sp = (FSpriteSplit *)h->mArena.Alloc(sizeof(FSpriteSplit));
+		new (sp) FSpriteSplit;
+		sp->job = &job;
+		sp->numthings = n;
+		sp->numchunks = (n + SPRITECHUNK - 1) / SPRITECHUNK;
+		sp->things = (AActor **)h->mArena.Alloc(n * sizeof(AActor *));
+		sp->chunks = (FChunkResult *)h->mArena.Alloc(sp->numchunks * sizeof(FChunkResult));
+		unsigned i = 0;
+		for (AActor *thing = job.sub->sector->thinglist; thing; thing = thing->snext) sp->things[i++] = thing;
+		for (unsigned c = 0; c < sp->numchunks; c++)
+		{
+			new (&sp->chunks[c]) FChunkResult;
+			sp->chunks[c].state.store(RESULT_FREE, std::memory_order_relaxed);
+		}
+		sp->next.store(0, std::memory_order_relaxed);
+		r.split = sp;
+		r.state.store(RESULT_SPLIT, std::memory_order_release);
+		mActiveSplit.store(sp, std::memory_order_release);
+		while (!mHelperStop.load(std::memory_order_relaxed) && HelperChunk(h, sp)) {}
+	}
+
+	// Helps with the newest split sprite job. False if there's nothing to do.
+	bool HelperHelp(FHelper *h)
+	{
+		FSpriteSplit *sp = mActiveSplit.load(std::memory_order_acquire);
+		return sp != NULL && HelperChunk(h, sp);
+	}
+
+	// Takes the next jobs of the scene, in order, until the scene is done.
+	void HelperWork(FHelper *h)
+	{
+		h->BeginScene();
 		for (int s = 0; s < mNumStreams; s++)
 		{
 			FStream &st = mStreams[s];
 			for (;;)
 			{
 				if (mHelperStop.load(std::memory_order_relaxed)) return;
+				if (HelperHelp(h)) continue;
 				unsigned i = st.mHelperCursor.load(std::memory_order_relaxed);
 				if (i >= st.mPublished.load(std::memory_order_acquire))
 				{
@@ -651,20 +865,22 @@ class FSetupThread
 				}
 				if (!st.mHelperCursor.compare_exchange_weak(i, i + 1, std::memory_order_relaxed)) continue;
 				const FSetupJob &job = st.Job(i);
-				if (!HelperCanMake(job)) continue;
-				FWallResult &r = st.Result(i);
+				if (!HelperCanDo(job)) continue;
+				FJobResult &r = st.Result(i);
 				unsigned expected = RESULT_FREE;
 				if (!r.state.compare_exchange_strong(expected, RESULT_BUSY, std::memory_order_acq_rel)) continue;	// the setup thread has it
-				HelperMake(h, job, r);
+				if (job.type == FSetupJob::Wall) HelperWall(h, job, r);
+				else HelperSpriteJob(h, job, r);
 			}
 		}
+		while (!mHelperStop.load(std::memory_order_relaxed) && HelperHelp(h)) {}
 	}
 
-	void HelperLoop(FWallHelper *h)
+	void HelperLoop(FHelper *h)
 	{
 		SetupThreadFPU(mMXCSR);
 		gl_insetuphelper = true;
-		gl_wallsink = h;
+		gl_setupsink = h;
 
 		unsigned lastscene = 0;
 		for (;;)
@@ -708,7 +924,7 @@ class FSetupThread
 	{
 		while (mNumHelpers < n)
 		{
-			FWallHelper *h = new FWallHelper(mNumHelpers);
+			FHelper *h = new FHelper(mNumHelpers);
 			mHelpers[mNumHelpers] = h;
 			try
 			{
@@ -726,23 +942,81 @@ class FSetupThread
 		}
 	}
 
-	// Called by the setup thread when it comes to a wall job: true if a
-	// helper made it, and then the walls are put into the draw lists here.
-	bool TakeHelperWall(FWallResult &r)
+	// Waits until nobody is doing a job or chunk anymore.
+	static unsigned WaitResult(std::atomic<unsigned> &state)
 	{
-		unsigned s = r.state.load(std::memory_order_acquire);
-		if (s == RESULT_FREE && r.state.compare_exchange_strong(s, RESULT_BUSY, std::memory_order_acq_rel)) return false;
+		unsigned s = state.load(std::memory_order_acquire);
 		while (s == RESULT_BUSY)
 		{
 			SetupPause();
-			s = r.state.load(std::memory_order_acquire);
+			s = state.load(std::memory_order_acquire);
 		}
-		if (s != RESULT_KEPT) return false;
-		FWallHelper *h = mHelpers[r.helper];
-		for (unsigned i = 0; i < r.count; i++)
+		return s;
+	}
+
+	void CommitWalls(FHelper *h, unsigned start, unsigned count)
+	{
+		for (unsigned i = 0; i < count; i++)
 		{
-			FWallRecord &rec = h->Record(r.start + i);
+			FWallRecord &rec = h->mWalls.Get(start + i);
 			gl_drawinfo->drawlists[rec.list].AddWall(&rec.wall);
+		}
+	}
+
+	// The sprites of one Process call share a stand-in index, and get the
+	// next real one here.
+	void CommitSprites(FHelper *h, unsigned start, unsigned count)
+	{
+		int standin = 1, index = 0;	// stand-ins are negative
+		for (unsigned i = 0; i < count; i++)
+		{
+			FSpriteRecord &rec = h->mSprites.Get(start + i);
+			if (rec.sprite.index != standin)
+			{
+				standin = rec.sprite.index;
+				index = GLRenderer->gl_spriteindex++;
+			}
+			rec.sprite.index = index;
+			gl_drawinfo->drawlists[rec.list].AddSprite(&rec.sprite);
+		}
+	}
+
+	// The setup thread comes to a job a helper may have done. True if it's
+	// in the draw lists now; false if the setup thread must do it.
+	bool TakeHelperJob(const FSetupJob &job, FContext &ctx, FJobResult &r)
+	{
+		if (!HelperCanDo(job)) return false;
+		unsigned s = r.state.load(std::memory_order_acquire);
+		if (s == RESULT_FREE && r.state.compare_exchange_strong(s, RESULT_BUSY, std::memory_order_acq_rel)) return false;
+		if (s == RESULT_BUSY) s = WaitResult(r.state);
+		if (s == RESULT_RETRY) return false;
+		if (s == RESULT_KEPT)
+		{
+			if (job.type == FSetupJob::Wall) CommitWalls(mHelpers[r.helper], r.start, r.count);
+			else CommitSprites(mHelpers[r.helper], r.start, r.count);
+			return true;
+		}
+
+		// RESULT_SPLIT: the chunks go in in order. One that no helper has
+		// started yet is made here.
+		FSpriteSplit *sp = r.split;
+		sector_t *front = NULL;
+		for (unsigned c = 0; c < sp->numchunks; c++)
+		{
+			FChunkResult &cr = sp->chunks[c];
+			unsigned cs = cr.state.load(std::memory_order_acquire);
+			if (cs == RESULT_FREE && cr.state.compare_exchange_strong(cs, RESULT_BUSY, std::memory_order_acq_rel)) cs = RESULT_RETRY;
+			else if (cs == RESULT_BUSY) cs = WaitResult(cr.state);
+			if (cs == RESULT_KEPT)
+			{
+				CommitSprites(mHelpers[cr.helper], cr.start, cr.count);
+			}
+			else
+			{
+				if (front == NULL) front = JobFront(job, ctx);
+				const unsigned last = MIN((c + 1) * SPRITECHUNK, sp->numthings);
+				for (unsigned i = c * SPRITECHUNK; i < last; i++) GLRenderer->ProcessSprite(sp->things[i], front);
+			}
 		}
 		return true;
 	}
@@ -750,12 +1024,13 @@ class FSetupThread
 	void BeginHelpers()
 	{
 		mHelpersOn = false;
-		int n = WallHelperCount();
+		int n = HelperCount();
 		if (n <= 0 || gl_seamless) return;	// seamless: the setup thread changes vertex heights while walls are made
 		StartHelpers(n);
 		if (mNumHelpers == 0) return;
 		mHelperCount = MIN(n, mNumHelpers);
 		for (int s = 0; s < mNumStreams; s++) mStreams[s].mHelperCursor.store(0, std::memory_order_relaxed);
+		mActiveSplit.store(NULL, std::memory_order_relaxed);
 		mHelperStop.store(false);
 		mHelpersOn = true;
 		mHelperScene.fetch_add(1, std::memory_order_acq_rel);
@@ -817,7 +1092,7 @@ class FSetupThread
 	void Run(const FSetupJob &job, FContext &ctx, FStream &st, unsigned index)
 	{
 		if (mDedupe && !Claim(job)) return;
-		if (mHelpersOn && HelperCanMake(job) && TakeHelperWall(st.Result(index))) return;
+		if (mHelpersOn && TakeHelperJob(job, ctx, st.Result(index))) return;
 
 		in_area = (area_t)job.viewarea;
 
@@ -964,6 +1239,7 @@ class FSetupThread
 		mHelperScene.store(0);
 		mHelperStop.store(true);
 		mHelpersActive.store(0);
+		mActiveSplit.store(NULL);
 		mHelpersSleeping = 0;
 		mNumStreams = 0;
 		mDedupe = false;
@@ -999,8 +1275,8 @@ public:
 		FSetupJob *&chunk = st.mChunks[i >> CHUNKBITS];
 		if (chunk == NULL) chunk = new FSetupJob[CHUNKSIZE];
 		FSetupJob &job = chunk[i & (CHUNKSIZE - 1)];
-		FWallResult *&results = st.mResults[i >> CHUNKBITS];
-		if (results == NULL) results = new FWallResult[CHUNKSIZE];
+		FJobResult *&results = st.mResults[i >> CHUNKBITS];
+		if (results == NULL) results = new FJobResult[CHUNKSIZE];
 		results[i & (CHUNKSIZE - 1)].state.store(RESULT_FREE, std::memory_order_relaxed);
 		job.type = (BYTE)type;
 		job.sub = sub;

@@ -97,11 +97,11 @@ void GLWall::CheckGlowing()
 // 
 //
 //==========================================================================
-thread_local FWallSink *gl_wallsink;
+thread_local FSetupSink *gl_setupsink;
 
 static inline void AddToDrawList(GLWall *wall, int list)
 {
-	if (gl_wallsink != NULL) gl_wallsink->Add(wall, list);
+	if (gl_setupsink != NULL) gl_setupsink->Add(wall, list);
 	else gl_drawinfo->drawlists[list].AddWall(wall);
 }
 

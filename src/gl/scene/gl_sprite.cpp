@@ -470,7 +470,8 @@ inline void GLSprite::PutSprite(bool translucent)
 	if ( this->actor && this->actor->FixedColormap != NOFIXEDCOLORMAP )
 		this->Colormap.colormap = CM_FIRSTSPECIALCOLORMAP + this->actor->FixedColormap;
 
-	gl_drawinfo->drawlists[list].AddSprite(this);
+	if (gl_setupsink != NULL) gl_setupsink->AddSprite(this, list);
+	else gl_drawinfo->drawlists[list].AddSprite(this);
 }
 
 //==========================================================================
@@ -999,7 +1000,8 @@ void GLSprite::Process(AActor* thing,sector_t * sector)
 	// end of light calculation
 
 	actor=thing;
-	index = GLRenderer->gl_spriteindex++;
+	// on a helper thread a stand-in, which is replaced when the sprite goes into the draw list
+	index = gl_setupsink != NULL ? gl_setupsink->NextSpriteIndex() : GLRenderer->gl_spriteindex++;
 	particle=NULL;
 	
 	const bool drawWithXYBillboard = ( !(actor->renderflags & RF_FORCEYBILLBOARD)
@@ -1020,7 +1022,7 @@ void GLSprite::Process(AActor* thing,sector_t * sector)
 	{
 		SplitSprite(thing->Sector, hw_styleflags != STYLEHW_Solid);
 	}
-	rendered_sprites++;
+	if (!gl_insetuphelper) rendered_sprites++;
 }
 
 
@@ -1143,7 +1145,7 @@ void GLSprite::ProcessParticle (particle_t *particle, sector_t *sector)//, int s
 	else hw_styleflags = STYLEHW_NoAlphaTest;
 
 	PutSprite(hw_styleflags != STYLEHW_Solid);
-	rendered_sprites++;
+	if (!gl_insetuphelper) rendered_sprites++;
 }
 
 

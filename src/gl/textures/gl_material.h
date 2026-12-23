@@ -9,9 +9,9 @@
 #include "i_system.h"
 #include <atomic>
 
-// Wall threads (see FSetupThread in gl_bsp.cpp): a wall made on one of them
-// must not create or change anything shared. Where it would, it stops with
-// FSetupHelperAbort and the setup thread makes the wall again.
+// Helper threads (see FSetupThread in gl_bsp.cpp): a wall or sprite made on
+// one of them must not create or change anything shared. Where it would, it
+// stops with FSetupHelperAbort and the setup thread makes it again.
 struct FSetupHelperAbort {};
 extern thread_local bool gl_insetuphelper;
 inline void gl_SetupHelperCheck()
@@ -127,7 +127,7 @@ class FMaterial
 
 	FGLTexture *mBaseLayer;	
 	TArray<FTextureLayer> mTextureLayers;
-	std::atomic<bool> mReady;	// fully made: the wall threads may use it
+	std::atomic<bool> mReady;	// fully made: the helper threads may use it
 	int mShaderIndex;
 
 	short LeftOffset[3];
