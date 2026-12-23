@@ -260,7 +260,7 @@ void GLWall::RenderWall(int textured, float * color2, ADynamicLight * light, con
 
 	gl_RenderState.Apply();
 
-	const bool staticwall = StaticWallPass && light == NULL &&
+	const bool staticwall = StaticWallPass && light == NULL && seg->linedef != NULL && seg->sidedef != NULL && !(seg->sidedef->Flags & WALLF_POLYOBJ) &&
 		(type == RENDERWALL_TOP || type == RENDERWALL_BOTTOM || type == RENDERWALL_M1S ||
 		 type == RENDERWALL_M2S || type == RENDERWALL_M2SNF || type == RENDERWALL_FFBLOCK);
 	if (staticwall)
@@ -310,8 +310,10 @@ void GLWall::RenderWall(int textured, float * color2, ADynamicLight * light, con
 
 	if (staticwall)
 	{
-		// Same seg, type and pass is the same wall.
-		gl_Batch.EndStaticPrimitive(((unsigned int)(seg - segs) << 7 | type << 2 | (textured & 3)) + 1);
+		// Same line side, type and pass is the same wall. Each line side makes one
+		// wall per scene (the walk's validcount), whichever of its segs it was found by.
+		const unsigned int side = seg->sidedef == seg->linedef->sidedef[0] ? 0 : 1;
+		gl_Batch.EndStaticPrimitive(((unsigned int)((seg->linedef - lines) * 2 + side) << 7 | type << 2 | (textured & 3)) + 1);
 	}
 
 	vertexcount+=4;

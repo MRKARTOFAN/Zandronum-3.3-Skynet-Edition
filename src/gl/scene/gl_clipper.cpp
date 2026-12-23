@@ -39,7 +39,7 @@
 
 
 
-ClipNode * ClipNode::freelist;
+thread_local ClipNode * ClipNode::freelist;
 int Clipper::anglecache;
 
 
@@ -89,6 +89,12 @@ void Clipper::RemoveRange(ClipNode * range)
 
 void Clipper::Clear()
 {
+	ClearRanges();
+	anglecache++;
+}
+
+void Clipper::ClearRanges()
+{
 	ClipNode *node = cliphead;
 	ClipNode *temp;
 	
@@ -109,7 +115,6 @@ void Clipper::Clear()
 	
 	cliphead = NULL;
 	silhouette = NULL;
-	anglecache++;
 }
 
 //-----------------------------------------------------------------------------

@@ -44,6 +44,19 @@
 
 #include "i_system.h"
 #include "dobject.h"
+#include <atomic>
+
+// Several threads of the renderer allocate memory at the same time, so the
+// count of allocated bytes is changed atomically.
+static_assert(sizeof(std::atomic<size_t>) == sizeof(size_t), "atomic size_t must be as large as size_t");
+static inline void AddAllocBytes(size_t n)
+{
+	reinterpret_cast<std::atomic<size_t> *>(&GC::AllocBytes)->fetch_add(n, std::memory_order_relaxed);
+}
+static inline void SubAllocBytes(size_t n)
+{
+	reinterpret_cast<std::atomic<size_t> *>(&GC::AllocBytes)->fetch_sub(n, std::memory_order_relaxed);
+}
 
 #ifndef _MSC_VER
 #define _NORMAL_BLOCK			0
@@ -67,7 +80,7 @@ void *M_Malloc(size_t size)
 	if (block == NULL)
 		I_FatalError("Could not malloc %zu bytes", size);
 
-	GC::AllocBytes += _msize(block);
+	AddAllocBytes(_msize(block));
 	return block;
 }
 
@@ -75,14 +88,14 @@ void *M_Realloc(void *memblock, size_t size)
 {
 	if (memblock != NULL)
 	{
-		GC::AllocBytes -= _msize(memblock);
+		SubAllocBytes(_msize(memblock));
 	}
 	void *block = realloc(memblock, size);
 	if (block == NULL)
 	{
 		I_FatalError("Could not realloc %zu bytes", size);
 	}
-	GC::AllocBytes += _msize(block);
+	AddAllocBytes(_msize(block));
 	return block;
 }
 #else
@@ -97,7 +110,7 @@ void *M_Malloc(size_t size)
 	*sizeStore = size;
 	block = sizeStore+1;
 
-	GC::AllocBytes += _msize(block);
+	AddAllocBytes(_msize(block));
 	return block;
 }
 
@@ -108,7 +121,7 @@ void *M_Realloc(void *memblock, size_t size)
 
 	if (memblock != NULL)
 	{
-		GC::AllocBytes -= _msize(memblock);
+		SubAllocBytes(_msize(memblock));
 	}
 	void *block = realloc(((size_t*) memblock)-1, size+sizeof(size_t));
 	if (block == NULL)
@@ -120,7 +133,7 @@ void *M_Realloc(void *memblock, size_t size)
 	*sizeStore = size;
 	block = sizeStore+1;
 
-	GC::AllocBytes += _msize(block);
+	AddAllocBytes(_msize(block));
 	return block;
 }
 #endif
@@ -137,7 +150,7 @@ void *M_Malloc_Dbg(size_t size, const char *file, int lineno)
 	if (block == NULL)
 		I_FatalError("Could not malloc %zu bytes", size);
 
-	GC::AllocBytes += _msize(block);
+	AddAllocBytes(_msize(block));
 	return block;
 }
 
@@ -145,14 +158,14 @@ void *M_Realloc_Dbg(void *memblock, size_t size, const char *file, int lineno)
 {
 	if (memblock != NULL)
 	{
-		GC::AllocBytes -= _msize(memblock);
+		SubAllocBytes(_msize(memblock));
 	}
 	void *block = _realloc_dbg(memblock, size, _NORMAL_BLOCK, file, lineno);
 	if (block == NULL)
 	{
 		I_FatalError("Could not realloc %zu bytes", size);
 	}
-	GC::AllocBytes += _msize(block);
+	AddAllocBytes(_msize(block));
 	return block;
 }
 #else
@@ -167,7 +180,7 @@ void *M_Malloc_Dbg(size_t size, const char *file, int lineno)
 	*sizeStore = size;
 	block = sizeStore+1;
 
-	GC::AllocBytes += _msize(block);
+	AddAllocBytes(_msize(block));
 	return block;
 }
 
@@ -178,7 +191,7 @@ void *M_Realloc_Dbg(void *memblock, size_t size, const char *file, int lineno)
 
 	if (memblock != NULL)
 	{
-		GC::AllocBytes -= _msize(memblock);
+		SubAllocBytes(_msize(memblock));
 	}
 	void *block = _realloc_dbg(((size_t*) memblock)-1, size+sizeof(size_t), _NORMAL_BLOCK, file, lineno);
 
@@ -191,7 +204,7 @@ void *M_Realloc_Dbg(void *memblock, size_t size, const char *file, int lineno)
 	*sizeStore = size;
 	block = sizeStore+1;
 
-	GC::AllocBytes += _msize(block);
+	AddAllocBytes(_msize(block));
 	return block;
 }
 #endif
@@ -202,7 +215,7 @@ void M_Free (void *block)
 {
 	if (block != NULL)
 	{
-		GC::AllocBytes -= _msize(block);
+		SubAllocBytes(_msize(block));
 		free(block);
 	}
 }
@@ -211,7 +224,7 @@ void M_Free (void *block)
 {
 	if(block != NULL)
 	{
-		GC::AllocBytes -= _msize(block);
+		SubAllocBytes(_msize(block));
 		free(((size_t*) block)-1);
 	}
 }

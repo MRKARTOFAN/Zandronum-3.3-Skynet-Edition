@@ -65,6 +65,7 @@
 #include <atomic>
 #include <chrono>
 #include <exception>
+#include <unordered_set>
 #if defined(_M_IX86) || defined(_M_X64) || defined(__i386__) || defined(__x86_64__)
 #include <emmintrin.h>
 #define SETUP_X86
@@ -134,11 +135,86 @@ static void StartWalk()
 	walkvbo = GLRenderer->mVBO;
 }
 
-static inline angle_t WalkClipAngle(vertex_t *v)
+//==========================================================================
+//
+// One walk through the BSP. Normally there is one, on the main thread.
+// With gl_walkthreads the main view of a big scene is split into slices of
+// the screen, and each slice is walked on its own thread, with its own
+// clipper and bookkeeping (see gl_RenderBSPNode).
+//
+//==========================================================================
+
+enum
+{
+	WALK_MAXWALKERS = 8,
+	WALK_BINS = 64,				// for balancing the slices
+};
+
+struct FWalker
+{
+	Clipper *clip;
+	FWalkClipAngle *angles;		// per vertex
+	int *linevalid;				// per line
+	unsigned *sectordone;		// per sector: flats made
+	unsigned *sectorseen;		// per sector: things made. NULL: sector_t::validcount
+	unsigned walkno;			// for sectordone and sectorseen of a split walk
+	int stream;					// the setup thread's job stream
+	bool parallel;				// one of several walkers of a split scene
+	bool main;					// on the main thread
+
+	// what used to be the globals currentsubsector etc.
+	subsector_t *sub;
+	sector_t *sector;			// currentsector
+	sector_t *realsector;		// the sector currentsector was made from
+	area_t area;				// the area currentsector was made with
+
+	// Deep water (Boom 242) seen from outside: a walk decides on the way what
+	// the viewer sees (gl_CheckViewArea). The walkers of a split walk all use
+	// the decision of the last frame, and each finds the closest line that
+	// would decide it, for the next frame.
+	bool areashadow;
+	bool areadecided;
+	area_t areadecision;
+	double areadist;
+
+	// the slice of a split walk, in pseudo angles
+	angle_t slicestart, sliceend;
+	angle_t frustumlo, frustumhi;
+	bool frustum;
+
+	// results, collected after the walk
+	int lines;					// for rendered_lines
+	int work;					// to decide whether the next scene is split
+	int occskipped;
+	TArray<int> occqueue;
+	TArray<sector_t *> seen;	// sectors whose things this walker made
+	TArray<subsector_t *> hacked;
+	TArray<line_t *> mapped;	// lines to mark on the automap
+	TArray<subsector_t *> drawn;	// subsectors to mark as seen
+	TArray<subsector_t *> processed;	// subsectors to mark for drawing (ss_renderflags)
+	TArray<int> occinside;		// occlusion regions the viewer is in
+	float bins[WALK_BINS];
+	angle_t binlo;
+	double binscale;
+	int binpending;				// nodes walked since the last subsector went into a bin
+
+	// the storage of the walkers of a split walk
+	Clipper ownclip;
+	TArray<FWalkClipAngle> ownangles;
+	TArray<int> ownlinevalid;
+	TArray<unsigned> ownsectordone, ownsectorseen;
+};
+
+static FWalker MainWalker;
+
+#define WALKCLOCK(w, c) if ((w).main) c.Clock()
+#define WALKUNCLOCK(w, c) if ((w).main) c.Unclock()
+
+static inline angle_t WalkClipAngle(FWalker &w, vertex_t *v)
 {
 	if (v >= vertexes && v < vertexes + numvertexes)
 	{
-		FWalkClipAngle &c = WalkClipAngles[unsigned(v - vertexes)];
+		FWalkClipAngle &c = w.angles[unsigned(v - vertexes)];
 		if (c.time != Clipper::anglecache)
 		{
 			c.time = Clipper::anglecache;
@@ -146,46 +222,84 @@ static inline angle_t WalkClipAngle(vertex_t *v)
 		}
 		return c.angle;
 	}
-	return v->GetClipAngle();	// polyobject vertices
+	// polyobject vertices. Their own cache can't be written by several threads.
+	if (w.parallel) return R_PointToPseudoAngle(viewx, viewy, v->x, v->y);
+	return v->GetClipAngle();
 }
 
-static inline int &LineValid(line_t *line)
+static inline int &LineValid(FWalker &w, line_t *line)
 {
-	return WalkLineValid[unsigned(line - lines)];
+	return w.linevalid[unsigned(line - lines)];
 }
 
-static void UnclipSubsector(subsector_t *sub)
+static void UnclipSubsector(FWalker &w, subsector_t *sub)
 {
 	int count = sub->numlines;
 	seg_t * seg = sub->firstline;
 
 	while (count--)
 	{
-		angle_t startAngle = WalkClipAngle(seg->v2);
-		angle_t endAngle = WalkClipAngle(seg->v1);
+		angle_t startAngle = WalkClipAngle(w, seg->v2);
+		angle_t endAngle = WalkClipAngle(w, seg->v1);
 
 		// Back side, i.e. backface culling	- read: endAngle >= startAngle!
-		if (startAngle-endAngle >= ANGLE_180)  
+		if (startAngle-endAngle >= ANGLE_180)
 		{
-			clipper.SafeRemoveClipRange(startAngle, endAngle);
+			w.clip->SafeRemoveClipRange(startAngle, endAngle);
 		}
 		seg++;
 	}
 }
 
-//==========================================================================
-//
-// R_AddLine
-// Clips the given segment
-// and adds any visible pieces to the line list.
-//
-//==========================================================================
+// Like gl_CheckViewArea, but only notes what it would decide, for the line
+// closest to the viewer.
+static void WalkShadowViewArea(FWalker &w, seg_t *seg)
+{
+	sector_t *frontsector = seg->frontsector, *backsector = seg->backsector;
+	if ((backsector->heightsec && !(backsector->heightsec->MoreFlags & SECF_IGNOREHEIGHTSEC)) &&
+		(!frontsector->heightsec || frontsector->heightsec->MoreFlags & SECF_IGNOREHEIGHTSEC))
+	{
+		const double mx = (FIXED2DBL(seg->v1->x) + FIXED2DBL(seg->v2->x)) / 2 - FIXED2DBL(viewx);
+		const double my = (FIXED2DBL(seg->v1->y) + FIXED2DBL(seg->v2->y)) / 2 - FIXED2DBL(viewy);
+		const double dist = mx * mx + my * my;
+		if (w.areadecided && dist >= w.areadist) return;
 
-// making these 2 variables global instead of passing them as function parameters is faster.
-static subsector_t *currentsubsector;
-static sector_t *currentsector;
-static sector_t *currentrealsector;	// the sector currentsector was made from
-static area_t currentarea;			// the area currentsector was made with
+		sector_t * s = backsector->heightsec;
+		fixed_t cz1 = frontsector->ceilingplane.ZatPoint(seg->v1);
+		fixed_t cz2 = frontsector->ceilingplane.ZatPoint(seg->v2);
+		fixed_t fz1 = s->floorplane.ZatPoint(seg->v1);
+		fixed_t fz2 = s->floorplane.ZatPoint(seg->v2);
+
+		// allow some tolerance in case slopes are involved
+		w.areadecision = (cz1 <= fz1 + FRACUNIT/100 && cz2<=fz2 + FRACUNIT/100) ? area_below : area_normal;
+		w.areadecided = true;
+		w.areadist = dist;
+	}
+}
+
+// Notes where the walk had work, to balance the slices of the next frame.
+// The nodes walked to get to a subsector count for it, too.
+static inline void WalkBin(FWalker &w, subsector_t *sub)
+{
+	unsigned bin = unsigned((WalkClipAngle(w, sub->firstline->v1) - w.binlo) * w.binscale);
+	w.bins[bin < WALK_BINS ? bin : WALK_BINS - 1] += float(sub->numlines * 2 + w.binpending + 2);
+	w.binpending = 0;
+}
+
+// Marks for the automap. The walkers of a split walk only collect them, and
+// the main thread sets them when all are done: several threads must not
+// change the same flags at the same time.
+static inline void WalkMarkDrawn(FWalker &w, subsector_t *sub)
+{
+	if (!w.parallel) sub->flags |= SSECF_DRAWN;
+	else if (w.drawn.Size() == 0 || w.drawn.Last() != sub) w.drawn.Push(sub);
+}
+
+static inline void WalkMarkMapped(FWalker &w, line_t *line)
+{
+	if (!w.parallel) line->flags |= ML_MAPPED;
+	else w.mapped.Push(line);
+}
 
 //==========================================================================
 //
@@ -197,6 +311,8 @@ static area_t currentarea;			// the area currentsector was made with
 // there while this thread keeps walking. The jobs are run strictly in
 // the order they were made, by one thread at a time, so the draw lists
 // come out exactly as they do without the thread.
+//
+// A split walk (see gl_RenderBSPNode) has one stream of jobs per walker.
 //
 // Things the jobs must not depend on, because the walk changes them:
 // - in_area: it's per thread and each job carries the value it had.
@@ -233,6 +349,7 @@ struct FSetupJob
 	BYTE backtype;
 	BYTE backarea;
 	BYTE viewarea;		// in_area when the job was made
+	BYTE which;			// StackPortal: 0 ceiling, 1 floor
 	subsector_t *sub;
 	sector_t *front;
 	sector_t *back;
@@ -248,13 +365,31 @@ static inline void SetupPause()
 #endif
 }
 
+// Same floating point settings on all threads of the renderer (see D_DoomMain)
+static void SetupThreadFPU(unsigned mxcsr)
+{
+#ifdef SETUP_X86
+	_mm_setcsr(mxcsr);
+#endif
+#if defined(_FPU_GETCW) && defined(_FPU_EXTENDED) && defined(_FPU_DOUBLE)
+	{
+		int cw;
+		_FPU_GETCW(cw);
+		cw = (cw & ~_FPU_EXTENDED) | _FPU_DOUBLE;
+		_FPU_SETCW(cw);
+	}
+#elif defined(_PC_53) && !defined(_WIN64)
+	_control87(_PC_53, _MCW_PC);
+#endif
+}
+
 class FSetupThread
 {
 	enum
 	{
 		CHUNKBITS = 12,
 		CHUNKSIZE = 1 << CHUNKBITS,
-		MAXCHUNKS = 4096,			// 16 million jobs per scene
+		MAXCHUNKS = 4096,			// 16 million jobs per stream
 		SPINMICROSECONDS = 300,		// how long the thread waits for the next scene before it sleeps
 		PUBLISHGROUP = 16			// jobs per store to mPublished
 	};
@@ -273,22 +408,38 @@ class FSetupThread
 		sector_t backbuf;
 	};
 
+	// The jobs of one walker. A scene has one stream, or one per walker if
+	// its walk is split. The streams are run one after the other, in the
+	// order of the walkers, so the draw lists come out the same every time.
 	// The walker writes mCount for every job and the setup thread keeps
 	// reading mPublished, so they must not share a cache line with each
 	// other or with anything else.
-	char mPad0[64];
-	unsigned mCount;			// jobs made in this scene (walker only)
-	unsigned mUnpublished;		// jobs made but not published yet (walker only)
-	char mPad1[64];
-	std::atomic<unsigned> mPublished;
-	char mPad2[64];
-	std::atomic<bool> mFinished;
+	struct FStream
+	{
+		char mPad0[64];
+		unsigned mCount;			// jobs made in this scene (walker only)
+		unsigned mUnpublished;		// jobs made but not published yet (walker only)
+		char mPad1[64];
+		std::atomic<unsigned> mPublished;
+		std::atomic<bool> mFinished;
+		char mPad2[64];
+		FSetupJob *mChunks[MAXCHUNKS];
+
+		FSetupJob &Job(unsigned i)
+		{
+			return mChunks[i >> CHUNKBITS][i & (CHUNKSIZE - 1)];
+		}
+	};
+
+	FStream mStreams[WALK_MAXWALKERS];
+	int mNumStreams;
+	bool mDedupe;				// streams of a split walk: the same thing can come in several of them
+	char mPad3[64];
 	std::atomic<bool> mWorkerDone;
 	std::atomic<int> mOwner;
 	std::atomic<unsigned> mScene;
-	char mPad3[64];
+	char mPad4[64];
 	std::exception_ptr mError;	// thrown by a job on the worker
-	FSetupJob *mChunks[MAXCHUNKS];
 
 	std::mutex mMutex;
 	std::condition_variable mWake;
@@ -301,13 +452,51 @@ class FSetupThread
 
 	unsigned mMXCSR;
 
-	FSetupJob &Job(unsigned i)
+	// What was made in this scene, for mDedupe. Only the thread that runs
+	// the jobs uses these.
+	TArray<unsigned> mLineDone, mThingsDone, mFlatsDone, mParticlesDone, mPortalDone;
+	std::unordered_set<seg_t *> mPolySegsDone;
+	unsigned mStamp;
+
+	// Each wall, the things of each sector, the flats of each sector, the
+	// particles of each subsector and each sector stack portal of each
+	// subsector are made only once, by the first walker that found them.
+	bool Claim(const FSetupJob &job)
 	{
-		return mChunks[i >> CHUNKBITS][i & (CHUNKSIZE - 1)];
+		unsigned *mark;
+		switch (job.type)
+		{
+		case FSetupJob::Wall:
+		{
+			seg_t *seg = (seg_t *)job.data;
+			if (seg->sidedef->Flags & WALLF_POLYOBJ) return mPolySegsDone.insert(seg).second;
+			mark = &mLineDone[unsigned(seg->linedef - lines)];
+			break;
+		}
+		case FSetupJob::Flats:			mark = &mFlatsDone[unsigned(job.front - sectors)]; break;
+		case FSetupJob::Sprites:		mark = &mThingsDone[unsigned(job.sub->sector - sectors)]; break;
+		case FSetupJob::Particles:		mark = &mParticlesDone[unsigned(job.sub - subsectors)]; break;
+		case FSetupJob::StackPortal:	mark = &mPortalDone[unsigned(job.sub - subsectors) * 2 + job.which]; break;
+		default:						return true;
+		}
+		if (*mark == mStamp) return false;
+		*mark = mStamp;
+		return true;
+	}
+
+	static void ResizeMarks(TArray<unsigned> &marks, int size)
+	{
+		if (marks.Size() != (unsigned)size)
+		{
+			marks.Resize(size);
+			if (size > 0) memset(&marks[0], 0, size * sizeof(unsigned));
+		}
 	}
 
 	void Run(const FSetupJob &job, FContext &ctx)
 	{
+		if (mDedupe && !Claim(job)) return;
+
 		in_area = (area_t)job.viewarea;
 
 		sector_t *front = job.front;
@@ -356,42 +545,33 @@ class FSetupThread
 		}
 	}
 
-	// Runs the jobs of the current scene until the walker has finished it.
+	// Runs the jobs of the current scene until the walkers have finished it.
 	void RunScene(FContext &ctx)
 	{
-		unsigned done = 0;
-		for (;;)
+		for (int s = 0; s < mNumStreams; s++)
 		{
-			unsigned count = mPublished.load(std::memory_order_acquire);
-			if (done < count)
+			FStream &st = mStreams[s];
+			unsigned done = 0;
+			for (;;)
 			{
-				do Run(Job(done++), ctx); while (done < count);
+				unsigned count = st.mPublished.load(std::memory_order_acquire);
+				if (done < count)
+				{
+					do Run(st.Job(done++), ctx); while (done < count);
+				}
+				else if (st.mFinished.load(std::memory_order_acquire))
+				{
+					// everything was published before mFinished was set
+					if (done == st.mPublished.load(std::memory_order_acquire)) break;
+				}
+				else SetupPause();
 			}
-			else if (mFinished.load(std::memory_order_acquire))
-			{
-				// everything was published before mFinished was set
-				if (done == mPublished.load(std::memory_order_acquire)) return;
-			}
-			else SetupPause();
 		}
 	}
 
 	void WorkerLoop()
 	{
-#ifdef SETUP_X86
-		_mm_setcsr(mMXCSR);
-#endif
-		// same x87 precision as the main thread (see D_DoomMain)
-#if defined(_FPU_GETCW) && defined(_FPU_EXTENDED) && defined(_FPU_DOUBLE)
-		{
-			int cw;
-			_FPU_GETCW(cw);
-			cw = (cw & ~_FPU_EXTENDED) | _FPU_DOUBLE;
-			_FPU_SETCW(cw);
-		}
-#elif defined(_PC_53) && !defined(_WIN64)
-		_control87(_PC_53, _MCW_PC);
-#endif
+		SetupThreadFPU(mMXCSR);
 
 		unsigned lastscene = 0;
 		for (;;)
@@ -440,11 +620,17 @@ class FSetupThread
 
 	FSetupThread()
 	{
-		memset(mChunks, 0, sizeof(mChunks));
-		mCount = 0;
-		mUnpublished = 0;
-		mPublished.store(0);
-		mFinished.store(true);
+		for (int s = 0; s < WALK_MAXWALKERS; s++)
+		{
+			memset(mStreams[s].mChunks, 0, sizeof(mStreams[s].mChunks));
+			mStreams[s].mCount = 0;
+			mStreams[s].mUnpublished = 0;
+			mStreams[s].mPublished.store(0);
+			mStreams[s].mFinished.store(true);
+		}
+		mNumStreams = 0;
+		mDedupe = false;
+		mStamp = 0;
 		mWorkerDone.store(true);
 		mOwner.store(OwnerClosed);
 		mScene.store(0);
@@ -464,10 +650,16 @@ class FSetupThread
 public:
 	static bool Usable();
 
-	FSetupJob &NewJob(int type, subsector_t *sub, sector_t *realsector, sector_t *fakesector, area_t area, void *data)
+	unsigned MXCSR() const
 	{
-		unsigned i = mCount;
-		FSetupJob *&chunk = mChunks[i >> CHUNKBITS];
+		return mMXCSR;
+	}
+
+	FSetupJob &NewJob(int stream, int type, subsector_t *sub, sector_t *realsector, sector_t *fakesector, area_t area, void *data)
+	{
+		FStream &st = mStreams[stream];
+		unsigned i = st.mCount;
+		FSetupJob *&chunk = st.mChunks[i >> CHUNKBITS];
 		if (chunk == NULL) chunk = new FSetupJob[CHUNKSIZE];
 		FSetupJob &job = chunk[i & (CHUNKSIZE - 1)];
 		job.type = (BYTE)type;
@@ -479,6 +671,7 @@ public:
 		job.backarea = 0;
 		job.back = NULL;
 		job.viewarea = (BYTE)in_area;
+		job.which = 0;
 		job.data = data;
 		return job;
 	}
@@ -486,14 +679,23 @@ public:
 	// Makes the jobs of NewJob visible to the setup thread. This is done in
 	// small groups, because every store to mPublished takes the cache line
 	// away from the setup thread.
-	void Publish()
+	void Publish(int stream)
 	{
-		++mCount;
-		if (++mUnpublished == PUBLISHGROUP)
+		FStream &st = mStreams[stream];
+		++st.mCount;
+		if (++st.mUnpublished == PUBLISHGROUP)
 		{
-			mUnpublished = 0;
-			mPublished.store(mCount, std::memory_order_release);
+			st.mUnpublished = 0;
+			st.mPublished.store(st.mCount, std::memory_order_release);
 		}
+	}
+
+	// The walker of this stream is done.
+	void FinishStream(int stream)
+	{
+		FStream &st = mStreams[stream];
+		st.mPublished.store(st.mCount, std::memory_order_release);
+		st.mFinished.store(true, std::memory_order_release);
 	}
 
 	// The walk calls this when a scene looks like it's going to be big
@@ -508,12 +710,36 @@ public:
 		}
 	}
 
-	void BeginScene()
+	void BeginScene(int streams = 1, bool dedupe = false)
 	{
-		mCount = 0;
-		mUnpublished = 0;
-		mPublished.store(0, std::memory_order_relaxed);
-		mFinished.store(false, std::memory_order_relaxed);
+		mNumStreams = streams;
+		mDedupe = dedupe;
+		if (dedupe)
+		{
+			ResizeMarks(mLineDone, numlines);
+			ResizeMarks(mThingsDone, numsectors);
+			ResizeMarks(mFlatsDone, numsectors);
+			ResizeMarks(mParticlesDone, numsubsectors);
+			ResizeMarks(mPortalDone, numsubsectors * 2);
+			if (++mStamp == 0)
+			{
+				TArray<unsigned> *all[] = { &mLineDone, &mThingsDone, &mFlatsDone, &mParticlesDone, &mPortalDone };
+				for (int i = 0; i < 5; i++)
+				{
+					if (all[i]->Size() > 0) memset(&(*all[i])[0], 0, all[i]->Size() * sizeof(unsigned));
+				}
+				mStamp = 1;
+			}
+			mPolySegsDone.clear();
+		}
+		for (int s = 0; s < streams; s++)
+		{
+			FStream &st = mStreams[s];
+			st.mCount = 0;
+			st.mUnpublished = 0;
+			st.mPublished.store(0, std::memory_order_relaxed);
+			st.mFinished.store(false, std::memory_order_relaxed);
+		}
 		mWorkerDone.store(false, std::memory_order_relaxed);
 		mError = nullptr;
 		mOwner.store(OwnerNone, std::memory_order_release);
@@ -523,11 +749,10 @@ public:
 	}
 
 	// Waits until all jobs of the scene are done. If the setup thread hasn't
-	// started on them yet, they are run here.
+	// started on them yet, they are run here. All walkers must be done.
 	void EndScene(bool aborting)
 	{
-		mPublished.store(mCount, std::memory_order_release);
-		mFinished.store(true, std::memory_order_release);
+		for (int s = 0; s < mNumStreams; s++) FinishStream(s);
 		int expected = OwnerNone;
 		if (mOwner.compare_exchange_strong(expected, OwnerMain, std::memory_order_acq_rel))
 		{
@@ -574,7 +799,7 @@ static int inlinewalls;		// walls made by the walk itself in the current scene
 // Small scenes (most portal scenes, small rooms) are faster without the
 // thread, so every scene starts without it. When a scene has had this many
 // walls, the rest of its jobs go to the thread. The order of the jobs stays
-// the same.
+// the same. A split walk always uses the thread.
 enum
 {
 	SETUP_WAKEWALLS = 64,
@@ -593,6 +818,12 @@ static inline void CheckSetupThread()
 			setupthreaded = true;
 		}
 	}
+}
+
+// True if the jobs of this walker go to the setup thread
+static inline bool WalkThreaded(FWalker &w)
+{
+	return w.parallel || setupthreaded;
 }
 
 bool FSetupThread::Usable()
@@ -618,15 +849,16 @@ bool FSetupThread::Usable()
 }
 
 
-static void AddLine (seg_t *seg)
-{
-#ifdef _DEBUG
-	if (seg->linedef - lines == 38)
-	{
-		int a = 0;
-	}
-#endif
+//==========================================================================
+//
+// R_AddLine
+// Clips the given segment
+// and adds any visible pieces to the line list.
+//
+//==========================================================================
 
+static void AddLine (FWalker &w, seg_t *seg)
+{
 	angle_t startAngle, endAngle;
 	sector_t * backsector = NULL;
 	sector_t bs;
@@ -637,87 +869,88 @@ static void AddLine (seg_t *seg)
 		if (clipres == GLPortal::PClip_InFront) return;
 	}
 
-	startAngle = WalkClipAngle(seg->v2);
-	endAngle = WalkClipAngle(seg->v1);
+	startAngle = WalkClipAngle(w, seg->v2);
+	endAngle = WalkClipAngle(w, seg->v1);
 
 	// Back side, i.e. backface culling	- read: endAngle >= startAngle!
-	if (startAngle-endAngle<ANGLE_180)  
+	if (startAngle-endAngle<ANGLE_180)
 	{
 		return;
 	}
 
 	if (seg->sidedef == NULL)
 	{
-		if (!(currentsubsector->flags & SSECF_DRAWN))
+		if (!(w.sub->flags & SSECF_DRAWN))
 		{
-			if (clipper.SafeCheckRange(startAngle, endAngle)) 
+			if (w.clip->SafeCheckRange(startAngle, endAngle))
 			{
-				currentsubsector->flags |= SSECF_DRAWN;
+				WalkMarkDrawn(w, w.sub);
 			}
 		}
 		return;
 	}
 
-	if (!clipper.SafeCheckRange(startAngle, endAngle)) 
+	if (!w.clip->SafeCheckRange(startAngle, endAngle))
 	{
 		return;
 	}
-	if (!(currentsubsector->flags & SSECF_DRAWN)) currentsubsector->flags |= SSECF_DRAWN;
+	if (!(w.sub->flags & SSECF_DRAWN)) WalkMarkDrawn(w, w.sub);
 
 	if (!seg->backsector)
 	{
-		clipper.SafeAddClipRange(startAngle, endAngle);
+		w.clip->SafeAddClipRange(startAngle, endAngle);
 	}
 	else if (!(seg->sidedef->Flags & WALLF_POLYOBJ))	// Two-sided polyobjects never obstruct the view
 	{
-		if (currentsector->sectornum == seg->backsector->sectornum)
+		if (w.sector->sectornum == seg->backsector->sectornum)
 		{
 			FTexture * tex = TexMan(seg->sidedef->GetTexture(side_t::mid));
-			if (!tex || tex->UseType==FTexture::TEX_Null) 
+			if (!tex || tex->UseType==FTexture::TEX_Null)
 			{
 				// nothing to do here!
-				LineValid(seg->linedef)=validcount;
+				LineValid(w, seg->linedef)=validcount;
 				return;
 			}
-			backsector=currentsector;
+			backsector=w.sector;
 		}
 		else
 		{
 			// clipping checks are only needed when the backsector is not the same as the front sector
-			gl_CheckViewArea(seg->v1, seg->v2, seg->frontsector, seg->backsector);
+			if (!w.parallel) gl_CheckViewArea(seg->v1, seg->v2, seg->frontsector, seg->backsector);
+			else if (w.areashadow) WalkShadowViewArea(w, seg);
 
 			backsector = gl_FakeFlat(seg->backsector, &bs, true);
 
-			if (gl_CheckClip(seg->sidedef, currentsector, backsector))
+			if (gl_CheckClip(seg->sidedef, w.sector, backsector))
 			{
-				clipper.SafeAddClipRange(startAngle, endAngle);
+				w.clip->SafeAddClipRange(startAngle, endAngle);
 			}
 		}
 	}
-	else 
+	else
 	{
 		// Backsector for polyobj segs is always the containing sector itself
-		backsector = currentsector;
+		backsector = w.sector;
 	}
 
-	if (!(seg->linedef->flags & ML_MAPPED)) seg->linedef->flags |= ML_MAPPED;
+	if (!(seg->linedef->flags & ML_MAPPED)) WalkMarkMapped(w, seg->linedef);
 
-	if ((seg->sidedef->Flags & WALLF_POLYOBJ) || LineValid(seg->linedef)!=validcount) 
+	if ((seg->sidedef->Flags & WALLF_POLYOBJ) || LineValid(w, seg->linedef)!=validcount)
 	{
-		if (!(seg->sidedef->Flags & WALLF_POLYOBJ)) LineValid(seg->linedef)=validcount;
+		if (!(seg->sidedef->Flags & WALLF_POLYOBJ)) LineValid(w, seg->linedef)=validcount;
 
 		// [AK] Don't let clients not render walls in online games. There's very little
 		// reason to do this in an online setting, and at worst, it can be used as a cheat.
 		if (gl_render_walls || NETWORK_GetState() == NETSTATE_CLIENT)
 		{
-			SetupWall.Clock();
+			WALKCLOCK(w, SetupWall);
 
-			CheckSetupThread();
-			if (setupthreaded)
+			if (!w.parallel) CheckSetupThread();
+			if (WalkThreaded(w))
 			{
-				FSetupJob &job = SetupThread->NewJob(FSetupJob::Wall, currentsubsector, currentrealsector, currentsector, currentarea, seg);
+				FSetupJob &job = SetupThread->NewJob(w.stream, FSetupJob::Wall, w.sub, w.realsector, w.sector, w.area, seg);
 				if (backsector == NULL) job.backtype = FSetupJob::BackNone;
-				else if (backsector == currentsector) job.backtype = FSetupJob::BackFront;
+				else if (backsector == w.sector) job.backtype = FSetupJob::BackFront;
 				else
 				{
 					// backsector was made from seg->backsector with the current area
@@ -725,25 +958,18 @@ static void AddLine (seg_t *seg)
 					job.backtype = backsector == seg->backsector ? FSetupJob::BackDirect : FSetupJob::BackFake;
 					job.backarea = (BYTE)in_area;
 				}
-				SetupThread->Publish();
+				SetupThread->Publish(w.stream);
 			}
 			else
 			{
 				GLWall wall;
-				wall.sub = currentsubsector;
-				wall.Process(seg, currentsector, backsector);
+				wall.sub = w.sub;
+				wall.Process(seg, w.sector, backsector);
 			}
-			/*
-			else
-			{
-				FJob *job = new FGLJobProcessWall(currentsubsector, seg, 
-					currentsector->sectornum, backsector != NULL? backsector->sectornum : -1);
-				GLRenderer->mThreadManager->AddJob(job);
-			}
-			*/
-			rendered_lines++;
+			if (w.parallel) w.lines++;
+			else rendered_lines++;
 
-			SetupWall.Unclock();
+			WALKUNCLOCK(w, SetupWall);
 		}
 	}
 }
@@ -757,7 +983,7 @@ static void AddLine (seg_t *seg)
 //
 //==========================================================================
 
-static void PolySubsector(subsector_t * sub)
+static void PolySubsector(FWalker &w, subsector_t * sub)
 {
 	int count = sub->numlines;
 	seg_t * line = sub->firstline;
@@ -766,7 +992,7 @@ static void PolySubsector(subsector_t * sub)
 	{
 		if (line->linedef)
 		{
-			AddLine (line);
+			AddLine (w, line);
 		}
 		line++;
 	}
@@ -781,7 +1007,7 @@ static void PolySubsector(subsector_t * sub)
 //
 //==========================================================================
 
-static void RenderPolyBSPNode (void *node)
+static void RenderPolyBSPNode (FWalker &w, void *node)
 {
 	while (!((size_t)node & 1))  // Keep going until found a subsector
 	{
@@ -791,20 +1017,20 @@ static void RenderPolyBSPNode (void *node)
 		int side = R_PointOnSide(viewx, viewy, bsp);
 
 		// Recursively divide front space (toward the viewer).
-		RenderPolyBSPNode (bsp->children[side]);
+		RenderPolyBSPNode (w, bsp->children[side]);
 
 		// Possibly divide back space (away from the viewer).
 		side ^= 1;
 
 		// It is not necessary to use the slower precise version here
-		if (!clipper.CheckBox(bsp->bbox[side]))
+		if (!w.clip->CheckBox(bsp->bbox[side]))
 		{
 			return;
 		}
 
 		node = bsp->children[side];
 	}
-	PolySubsector ((subsector_t *)((BYTE *)node - 1));
+	PolySubsector (w, (subsector_t *)((BYTE *)node - 1));
 }
 
 //==========================================================================
@@ -814,19 +1040,20 @@ static void RenderPolyBSPNode (void *node)
 //
 //==========================================================================
 
-static void AddPolyobjs(subsector_t *sub)
+static void AddPolyobjs(FWalker &w, subsector_t *sub)
 {
 	if (sub->BSP == NULL || sub->BSP->bDirty)
 	{
+		// A split walk builds them all before it starts (see SplitWalk).
 		sub->BuildPolyBSP();
 	}
 	if (sub->BSP->Nodes.Size() == 0)
 	{
-		PolySubsector(&sub->BSP->Subsectors[0]);
+		PolySubsector(w, &sub->BSP->Subsectors[0]);
 	}
 	else
 	{
-		RenderPolyBSPNode(&sub->BSP->Nodes.Last());
+		RenderPolyBSPNode(w, &sub->BSP->Nodes.Last());
 	}
 }
 
@@ -837,17 +1064,17 @@ static void AddPolyobjs(subsector_t *sub)
 //
 //==========================================================================
 
-static inline void AddLines(subsector_t * sub, sector_t * sector, sector_t * realsector, area_t area)
+static inline void AddLines(FWalker &w, subsector_t * sub, sector_t * sector, sector_t * realsector, area_t area)
 {
-	currentsector = sector;
-	currentsubsector = sub;
-	currentrealsector = realsector;
-	currentarea = area;
+	w.sector = sector;
+	w.sub = sub;
+	w.realsector = realsector;
+	w.area = area;
 
-	ClipWall.Clock();
+	WALKCLOCK(w, ClipWall);
 	if (sub->polys != NULL)
 	{
-		AddPolyobjs(sub);
+		AddPolyobjs(w, sub);
 	}
 	else
 	{
@@ -858,16 +1085,16 @@ static inline void AddLines(subsector_t * sub, sector_t * sector, sector_t * rea
 		{
 			if (seg->linedef == NULL)
 			{
-				if (!(sub->flags & SSECF_DRAWN)) AddLine (seg);
+				if (!(sub->flags & SSECF_DRAWN)) AddLine (w, seg);
 			}
-			else if (!(seg->sidedef->Flags & WALLF_POLYOBJ)) 
+			else if (!(seg->sidedef->Flags & WALLF_POLYOBJ))
 			{
-				AddLine (seg);
+				AddLine (w, seg);
 			}
 			seg++;
 		}
 	}
-	ClipWall.Unclock();
+	WALKUNCLOCK(w, ClipWall);
 }
 
 
@@ -877,17 +1104,17 @@ static inline void AddLines(subsector_t * sub, sector_t * sector, sector_t * rea
 //
 //==========================================================================
 
-static inline void RenderThings(subsector_t * sub, sector_t * sector, area_t fakearea)
+static inline void RenderThings(FWalker &w, subsector_t * sub, sector_t * sector, area_t fakearea)
 {
 
-	SetupSprite.Clock();
+	WALKCLOCK(w, SetupSprite);
 	sector_t * sec=sub->sector;
 	if (sec->thinglist != NULL)
 	{
-		if (setupthreaded)
+		if (WalkThreaded(w))
 		{
-			SetupThread->NewJob(FSetupJob::Sprites, sub, sec, sector, fakearea, NULL);
-			SetupThread->Publish();
+			SetupThread->NewJob(w.stream, FSetupJob::Sprites, sub, sec, sector, fakearea, NULL);
+			SetupThread->Publish(w.stream);
 		}
 		else
 		{
@@ -897,15 +1124,29 @@ static inline void RenderThings(subsector_t * sub, sector_t * sector, area_t fak
 				GLRenderer->ProcessSprite(thing, sector);
 			}
 		}
-		/*
-		else if (sec->thinglist != NULL)
-		{
-			FJob *job = new FGLJobProcessSprites(sector);
-			GLRenderer->mThreadManager->AddJob(job);
-		}
-		*/
 	}
-	SetupSprite.Unclock();
+	WALKUNCLOCK(w, SetupSprite);
+}
+
+//==========================================================================
+//
+// A sector stack portal of a subsector
+//
+//==========================================================================
+
+static inline void AddStackPortal(FWalker &w, subsector_t *sub, FPortal *portal, int which)
+{
+	if (WalkThreaded(w))
+	{
+		FSetupJob &job = SetupThread->NewJob(w.stream, FSetupJob::StackPortal, sub, NULL, NULL, area_default, portal);
+		job.which = (BYTE)which;
+		SetupThread->Publish(w.stream);
+	}
+	else
+	{
+		GLSectorStackPortal *glportal = portal->GetGLPortal();
+		glportal->AddSubsector(sub);
+	}
 }
 
 
@@ -918,24 +1159,16 @@ static inline void RenderThings(subsector_t * sub, sector_t * sector, area_t fak
 //
 //==========================================================================
 
-static void DoSubsector(subsector_t * sub)
+static void DoSubsector(FWalker &w, subsector_t * sub)
 {
 	unsigned int i;
 	sector_t * sector;
 	sector_t * fakesector;
 	sector_t fake;
-	
+
 	// check for visibility of this entire subsector. This requires GL nodes.
 	// (disabled because it costs more time than it saves.)
 	//if (!clipper.CheckBox(sub->bbox)) return;
-
-
-#ifdef _DEBUG
-	if (sub->sector-sectors==931)
-	{
-		int a = 0;
-	}
-#endif
 
 	sector=sub->sector;
 	if (!sector) return;
@@ -943,18 +1176,22 @@ static void DoSubsector(subsector_t * sub)
 	// If the mapsections differ this subsector can't possibly be visible from the current view point
 	if (!(currentmapsection[sub->mapsection>>3] & (1 << (sub->mapsection & 7)))) return;
 
+	w.work += sub->numlines;
+	if (w.parallel) WalkBin(w, sub);
+
 	if (gl_drawinfo->ss_renderflags[sub-subsectors] & SSRF_SEEN)
 	{
 		// This means that we have reached a subsector in a portal that has been marked 'seen'
 		// from the other side of the portal. This means we must clear the clipper for the
 		// range this subsector spans before going on.
-		UnclipSubsector(sub);
+		UnclipSubsector(w, sub);
 	}
 
 	area_t fakearea = in_area;
 	fakesector=gl_FakeFlat(sector, &fake, false);
 
-	if (sector->validcount != validcount)
+	// A split walk updates the vertex buffer before it starts (see SplitWalk).
+	if (!w.parallel && sector->validcount != validcount)
 	{
 		walkvbo->CheckUpdate(sector);
 	}
@@ -964,14 +1201,14 @@ static void DoSubsector(subsector_t * sub)
 	// [AK] Don't let clients not render things in online games.
 	if (gl_render_things || NETWORK_GetState() == NETSTATE_CLIENT)
 	{
-		SetupSprite.Clock();
+		WALKCLOCK(w, SetupSprite);
 
-		if (setupthreaded)
+		if (WalkThreaded(w))
 		{
 			if (ParticlesInSubsec[DWORD(sub-subsectors)] != NO_PARTICLE)
 			{
-				SetupThread->NewJob(FSetupJob::Particles, sub, sector, fakesector, fakearea, NULL);
-				SetupThread->Publish();
+				SetupThread->NewJob(w.stream, FSetupJob::Particles, sub, sector, fakesector, fakearea, NULL);
+				SetupThread->Publish(w.stream);
 			}
 		}
 		else
@@ -981,33 +1218,41 @@ static void DoSubsector(subsector_t * sub)
 				GLRenderer->ProcessParticle(&Particles[i], fakesector);
 			}
 		}
-		/*
-		else if (ParticlesInSubsec[DWORD(sub-subsectors)] != NO_PARTICLE)
-		{
-			FJob job = new FGLJobProcessParticles(sub);
-			GLRenderer->mThreadManager->AddJob(job);
-		}
-		*/
-		SetupSprite.Unclock();
+		WALKUNCLOCK(w, SetupSprite);
 	}
 
-	AddLines(sub, fakesector, sector, fakearea);
+	AddLines(w, sub, fakesector, sector, fakearea);
 
 	// BSP is traversed by subsector.
 	// A sector might have been split into several
 	//	subsectors during BSP building.
 	// Thus we check whether it was already added.
-	if (sector->validcount != validcount)
+	bool firstvisit;
+	if (w.sectorseen == NULL)
 	{
-		// Well, now it will be done.
-		sector->validcount = validcount;
-
+		firstvisit = sector->validcount != validcount;
+		if (firstvisit) sector->validcount = validcount;
+	}
+	else
+	{
+		// A split walk sets validcount afterwards, when all its walkers are done.
+		unsigned &seen = w.sectorseen[sector->sectornum];
+		firstvisit = seen != w.walkno;
+		if (firstvisit)
+		{
+			seen = w.walkno;
+			w.seen.Push(sector);
+		}
+	}
+	if (firstvisit)
+	{
 		// [AK] Don't let clients not render things in online games.
 		if (gl_render_things || NETWORK_GetState() == NETSTATE_CLIENT)
 		{
-			RenderThings(sub, fakesector, fakearea);
+			RenderThings(w, sub, fakesector, fakearea);
 		}
-		if (!(sector->MoreFlags & SECF_DRAWN)) sector->MoreFlags |= SECF_DRAWN;
+		// a split walk sets this afterwards, too
+		if (w.sectorseen == NULL && !(sector->MoreFlags & SECF_DRAWN)) sector->MoreFlags |= SECF_DRAWN;
 	}
 
 	// [AK] Don't let clients not render flats in online games. There's very little
@@ -1015,7 +1260,7 @@ static void DoSubsector(subsector_t * sub)
 	if (gl_render_flats || NETWORK_GetState() == NETSTATE_CLIENT)
 	{
 		// Subsectors with only 2 lines cannot have any area!
-		if (sub->numlines>2 || (sub->hacked&1)) 
+		if (sub->numlines>2 || (sub->hacked&1))
 		{
 			// Exclude the case when it tries to render a sector with a heightsec
 			// but undetermined heightsec state. This can only happen if the
@@ -1032,68 +1277,42 @@ static void DoSubsector(subsector_t * sub)
 					fakesector = gl_FakeFlat(sector, &fake, false);
 				}
 
-				unsigned &done = WalkSectorDone[sub->render_sector->sectornum];
-				if (done != walknumber)
+				unsigned &done = w.sectordone[sub->render_sector->sectornum];
+				const unsigned walkno = w.parallel ? w.walkno : walknumber;
+				if (done != walkno)
 				{
-					done = walknumber;
+					done = walkno;
 
-					SetupFlat.Clock();
-					if (setupthreaded)
+					WALKCLOCK(w, SetupFlat);
+					if (WalkThreaded(w))
 					{
-						SetupThread->NewJob(FSetupJob::Flats, sub, sector, fakesector, fakearea, NULL);
-						SetupThread->Publish();
+						SetupThread->NewJob(w.stream, FSetupJob::Flats, sub, sector, fakesector, fakearea, NULL);
+						SetupThread->Publish(w.stream);
 					}
 					else
 					{
 						GLRenderer->ProcessSector(fakesector);
 					}
-					/*
-					else
-					{
-						FJob *job = new FGLJobProcessFlats(sub);
-						GLRenderer->mThreadManager->AddJob(job);
-					}
-					*/
-					SetupFlat.Unclock();
+					WALKUNCLOCK(w, SetupFlat);
 				}
 				// mark subsector as processed - but mark for rendering only if it has an actual area.
-				gl_drawinfo->ss_renderflags[sub-subsectors] = 
+				// (A split walk does it afterwards: the walkers read these flags.)
+				if (w.parallel) w.processed.Push(sub);
+				else gl_drawinfo->ss_renderflags[sub-subsectors] =
 					(sub->numlines > 2) ? SSRF_PROCESSED|SSRF_RENDERALL : SSRF_PROCESSED;
-				if (sub->hacked & 1) gl_drawinfo->AddHackedSubsector(sub);
-
-				FPortal *portal;
+				if (sub->hacked & 1)
+				{
+					if (w.parallel) w.hacked.Push(sub);	// added afterwards, once
+					else gl_drawinfo->AddHackedSubsector(sub);
+				}
 
 				// Walls can make portals too, so the portals must be made in
 				// the same order as the walls are processed.
-				portal = fakesector->portals[sector_t::ceiling];
-				if (portal != NULL)
-				{
-					if (setupthreaded)
-					{
-						SetupThread->NewJob(FSetupJob::StackPortal, sub, NULL, NULL, area_default, portal);
-						SetupThread->Publish();
-					}
-					else
-					{
-						GLSectorStackPortal *glportal = portal->GetGLPortal();
-						glportal->AddSubsector(sub);
-					}
-				}
+				FPortal *portal = fakesector->portals[sector_t::ceiling];
+				if (portal != NULL) AddStackPortal(w, sub, portal, 0);
 
 				portal = fakesector->portals[sector_t::floor];
-				if (portal != NULL)
-				{
-					if (setupthreaded)
-					{
-						SetupThread->NewJob(FSetupJob::StackPortal, sub, NULL, NULL, area_default, portal);
-						SetupThread->Publish();
-					}
-					else
-					{
-						GLSectorStackPortal *glportal = portal->GetGLPortal();
-						glportal->AddSubsector(sub);
-					}
-				}
+				if (portal != NULL) AddStackPortal(w, sub, portal, 1);
 			}
 		}
 	}
@@ -1218,6 +1437,7 @@ namespace
 		TArray<int> subinregion;	// region this subsector is in
 		TArray<FOccPlanes> planes;	// to see which sectors moved
 		TArray<bool> isheightsec;
+		TArray<float> seclo, sechi;	// height range of each sector, while the regions are made
 		TArray<int> queue;			// regions to test after this frame's walk
 		TArray<float> boxes;		// their vertices
 		FOccPool pools[OCC_POOLS];
@@ -1293,7 +1513,9 @@ static void Occ_AddSubsector(int r, subsector_t *sub)
 	{
 		sector_t *sec = secs[i];
 		if (sec == NULL) continue;
-		Occ_SectorRange(sec, reg.zmin, reg.zmax);
+		const int s = int(sec - sectors);
+		if (Occ.seclo[s] < reg.zmin) reg.zmin = Occ.seclo[s];
+		if (Occ.sechi[s] > reg.zmax) reg.zmax = Occ.sechi[s];
 		if (sec->e->XFloor.ffloors.Size() > 0 || sec->portals[sector_t::floor] != NULL || sec->portals[sector_t::ceiling] != NULL)
 		{
 			reg.nevercull = true;
@@ -1385,7 +1607,17 @@ static void Occ_NewLevel()
 	TArray<int> counts;
 	counts.Resize(numnodes);
 	Occ_CountSubsectors(&nodes[numnodes - 1], counts);
+	Occ.seclo.Resize(numsectors);
+	Occ.sechi.Resize(numsectors);
+	for (int i = 0; i < numsectors; i++)
+	{
+		Occ.seclo[i] = 1e30f;
+		Occ.sechi[i] = -1e30f;
+		Occ_SectorRange(&sectors[i], Occ.seclo[i], Occ.sechi[i]);
+	}
 	Occ_MakeRegions(&nodes[numnodes - 1], counts);
+	Occ.seclo.Clear();
+	Occ.sechi.Clear();
 }
 
 //==========================================================================
@@ -1694,15 +1926,19 @@ static inline bool Occ_ViewerInside(const FOccRegion &reg)
 		viewy > reg.box[BOXBOTTOM] - grow && viewy < reg.box[BOXTOP] + grow;
 }
 
-// True if the region that starts with this child can be skipped
-static bool Occ_Skip(int r)
+// True if the region that starts with this child can be skipped. Several
+// walkers can call this for the same region at the same time, so it only
+// reads the region; the regions to test are collected per walker and merged
+// afterwards (Occ_Collect).
+static bool Occ_Skip(FWalker &w, int r)
 {
 	if (r < 0) return false;
 	FOccRegion &reg = Occ.regions[r];
 	if (reg.nevercull) return false;
 	if (Occ_ViewerInside(reg))
 	{
-		reg.hidden = false;
+		if (w.parallel) w.occinside.Push(r);	// set afterwards
+		else reg.hidden = false;
 		return false;
 	}
 	// Only a result from the last frame counts, or one made since nothing
@@ -1720,14 +1956,28 @@ static bool Occ_Skip(int r)
 	// next frame. The others now and then, a few in each frame.
 	if ((reg.hidden && Occ.changed) || Occ.frame - reg.queryframe > 2 * OCC_RETEST || (Occ.frame + r) % OCC_RETEST == 0)
 	{
-		if (reg.queryframe != Occ.frame)
+		w.occqueue.Push(r);
+	}
+	if (hidden) w.occskipped++;
+	return hidden;
+}
+
+// Takes the results of a walker. Each region is tested once, even if
+// several walkers want it.
+static void Occ_Collect(FWalker &w)
+{
+	if (!Occ.active) return;
+	Occ.skipped += w.occskipped;
+	for (unsigned i = 0; i < w.occinside.Size(); i++) Occ.regions[w.occinside[i]].hidden = false;
+	for (unsigned i = 0; i < w.occqueue.Size(); i++)
+	{
+		const int r = w.occqueue[i];
+		if (Occ.regions[r].queryframe != Occ.frame)
 		{
-			reg.queryframe = Occ.frame;
+			Occ.regions[r].queryframe = Occ.frame;
 			Occ.queue.Push(r);
 		}
 	}
-	if (hidden) Occ.skipped++;
-	return hidden;
 }
 
 // A skipped region still hides what's behind it from the clipper, like it
@@ -1735,38 +1985,42 @@ static bool Occ_Skip(int r)
 // that's behind it in the frame where it's first skipped. Only one-sided
 // walls are used for this: it's much cheaper than the whole walk. Its lines
 // are still marked on the automap like the walk marks them.
-static void Occ_ClipOnly(void *child)
+static void Occ_ClipOnly(FWalker &w, void *child)
 {
 	while (!((size_t)child & 1))
 	{
 		node_t *bsp = (node_t *)child;
+		w.work++;
+		w.binpending++;
 		int side = R_PointOnSide(viewx, viewy, bsp);
-		if (clipper.CheckBox(bsp->bbox[side])) Occ_ClipOnly(bsp->children[side]);
+		if (w.clip->CheckBox(bsp->bbox[side])) Occ_ClipOnly(w, bsp->children[side]);
 		side ^= 1;
-		if (!clipper.CheckBox(bsp->bbox[side])) return;
+		if (!w.clip->CheckBox(bsp->bbox[side])) return;
 		child = bsp->children[side];
 	}
 	subsector_t *sub = (subsector_t *)((BYTE *)child - 1);
+	w.work += sub->numlines;
+	if (w.parallel) WalkBin(w, sub);
 	for (DWORD i = 0; i < sub->numlines; i++)
 	{
 		seg_t *seg = &sub->firstline[i];
-		const angle_t startAngle = WalkClipAngle(seg->v2);
-		const angle_t endAngle = WalkClipAngle(seg->v1);
+		const angle_t startAngle = WalkClipAngle(w, seg->v2);
+		const angle_t endAngle = WalkClipAngle(w, seg->v1);
 		if (startAngle - endAngle < ANGLE_180) continue;	// back side
-		if (!clipper.SafeCheckRange(startAngle, endAngle)) continue;
-		sub->flags |= SSECF_DRAWN;
+		if (!w.clip->SafeCheckRange(startAngle, endAngle)) continue;
+		if (!(sub->flags & SSECF_DRAWN)) WalkMarkDrawn(w, sub);
 		if (seg->sidedef == NULL) continue;
-		seg->linedef->flags |= ML_MAPPED;
-		if (seg->backsector == NULL) clipper.SafeAddClipRange(startAngle, endAngle);
+		if (!(seg->linedef->flags & ML_MAPPED)) WalkMarkMapped(w, seg->linedef);
+		if (seg->backsector == NULL) w.clip->SafeAddClipRange(startAngle, endAngle);
 	}
 }
 
-static inline bool Occ_SkipChild(void *child)
+static inline bool Occ_SkipChild(FWalker &w, void *child)
 {
 	if (!Occ.active) return false;
 	const int r = ((size_t)child & 1) ? Occ.subregion[(subsector_t *)((BYTE *)child - 1) - subsectors] : Occ.noderegion[(node_t *)child - nodes];
-	if (!Occ_Skip(r)) return false;
-	Occ_ClipOnly(child);
+	if (!Occ_Skip(w, r)) return false;
+	Occ_ClipOnly(w, child);
 	return true;
 }
 
@@ -1936,37 +2190,564 @@ CCMD(gl_occlusion_info)
 //
 //==========================================================================
 
-static void RenderBSPNode (void *node)
+static void RenderBSPNode (FWalker &w, void *node)
 {
 	if (numnodes == 0)
 	{
-		DoSubsector (subsectors);
+		DoSubsector (w, subsectors);
 		return;
 	}
 	while (!((size_t)node & 1))  // Keep going until found a subsector
 	{
 		node_t *bsp = (node_t *)node;
+		w.work++;
+		w.binpending++;
 
 		// Decide which side the view point is on.
 		int side = R_PointOnSide(viewx, viewy, bsp);
 
 		// Recursively divide front space (toward the viewer).
-		if (!Occ_SkipChild(bsp->children[side])) RenderBSPNode (bsp->children[side]);
+		if (!Occ_SkipChild(w, bsp->children[side])) RenderBSPNode (w, bsp->children[side]);
 
 		// Possibly divide back space (away from the viewer).
 		side ^= 1;
 
 		// It is not necessary to use the slower precise version here
-		if (!clipper.CheckBox(bsp->bbox[side]))
+		if (!w.clip->CheckBox(bsp->bbox[side]))
 		{
 			if (!(gl_drawinfo->no_renderflags[bsp-nodes] & SSRF_SEEN))
 				return;
 		}
 
 		node = bsp->children[side];
-		if (Occ_SkipChild(node)) return;
+		if (Occ_SkipChild(w, node)) return;
 	}
-	DoSubsector ((subsector_t *)((BYTE *)node - 1));
+	DoSubsector (w, (subsector_t *)((BYTE *)node - 1));
+}
+
+//==========================================================================
+//
+// Split walks
+//
+// The walk must go from front to back with one clipper, because whether
+// something is hidden depends on what was found in front of it. But a
+// slice of the screen can be walked on its own: its clipper starts with
+// everything outside the slice already hidden. So the main view of a big
+// scene is split into slices, and each is walked by its own thread at the
+// same time. The main thread walks the first slice.
+//
+// - Each walker hands its walls, flats and sprites to the setup thread in
+//   its own stream. The setup thread runs the streams in the order of the
+//   slices and makes everything that several slices found only once, for
+//   the first slice that found it. So the draw lists are the same in every
+//   frame.
+// - What only one walker may do, it collects, and the main thread does it
+//   when all are done: sector validcount, subsectors to draw, hacked
+//   subsectors, automap marks, statistics, the occlusion queue. The vertex buffer of moved sectors and the BSPs of
+//   polyobjects are updated before the walkers start.
+// - The slices are made as wide as needed to give every walker about the
+//   same work, from where the work was in the last frames. They are only
+//   changed when the work gets unequal: a line at the border of two slices
+//   can be found through different segs, and with borders that keep moving,
+//   the cached walls on the graphics card would keep changing.
+// - Only the main view of big enough scenes is split. Portals, mirrors,
+//   camera textures and stereo 3D are walked as one.
+// - With fewer than 4 cores it's not used: the main thread and the setup
+//   thread take 2, and one is left for the driver and the system. Each
+//   further core can take one more walker, up to 4 (gl_walkthreads can set
+//   more, up to 8, but never more than the cores beside the setup thread).
+// - Boom deep water (242) seen from outside such a sector: a walk decides on
+//   the way what the viewer sees (gl_CheckViewArea), from the first line into
+//   such a sector, and the walkers could decide differently. So they all use
+//   what was decided in the last frame, and each notes what the line closest
+//   to the viewer would decide, which is used in the next frame. If that's
+//   different, it shows one frame late. The first frame after the viewer
+//   came out of such a sector is walked as one.
+//
+//==========================================================================
+
+CUSTOM_CVAR(Int, gl_walkthreads, 0, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
+{
+	if (self < 0) self = 0;
+	else if (self > WALK_MAXWALKERS) self = WALK_MAXWALKERS;
+}
+
+enum
+{
+	WALK_AUTOMAX = 4,			// most walkers gl_walkthreads 0 uses
+	WALK_SPLITWORK = 6000,		// a scene with this much work is split (nodes and segs)
+	WALK_JOINWORK = 4000,		// and with less than this, it isn't anymore
+	WALK_SPINMICROSECONDS = 300,
+};
+
+static int WalkCores()
+{
+	static int cores = -1;
+	if (cores < 0) cores = (int)std::thread::hardware_concurrency();
+	return cores;
+}
+
+// Walkers that a split scene would use: 1 means no split.
+static int WalkThreadCount()
+{
+	const int cores = WalkCores();
+	if (cores < 4) return 1;
+	int n = gl_walkthreads == 0 ? MIN<int>(cores - 2, WALK_AUTOMAX) : (int)gl_walkthreads;
+	n = MIN<int>(n, cores - 1);
+	n = MIN<int>(n, WALK_MAXWALKERS);
+	return MAX(n, 1);
+}
+
+static bool WalkHasDeepWater()
+{
+	static const void *levelkey;
+	static int levelsize;
+	static bool deepwater;
+	if (levelkey != (void *)sectors || levelsize != numsectors)
+	{
+		levelkey = sectors;
+		levelsize = numsectors;
+		deepwater = false;
+		for (int i = 0; i < numsectors; i++)
+		{
+			sector_t *hs = sectors[i].heightsec;
+			if (hs != NULL && !(hs->MoreFlags & SECF_IGNOREHEIGHTSEC)) deepwater = true;
+		}
+	}
+	return deepwater;
+}
+
+//==========================================================================
+//
+// The threads of the walkers beside the main thread
+//
+//==========================================================================
+
+static void WalkSlice(FWalker &w, void *root);
+
+class FWalkPool
+{
+	char mPad0[64];
+	std::atomic<unsigned> mScene;
+	char mPad1[64];
+	std::atomic<int> mDone;
+	char mPad2[64];
+	int mHelpers;				// walkers of this scene beside the main thread
+	void *mRoot;
+	area_t mArea;
+	unsigned mMXCSR;
+	int mThreads;				// threads made
+	std::exception_ptr mErrors[WALK_MAXWALKERS];
+	std::mutex mMutex;
+	std::condition_variable mWake;
+	int mSleeping;
+
+	void HelperLoop(int index)
+	{
+		SetupThreadFPU(mMXCSR);
+		unsigned lastscene = 0;
+		for (;;)
+		{
+			if (mScene.load(std::memory_order_acquire) == lastscene)
+			{
+				auto start = std::chrono::steady_clock::now();
+				int spins = 0;
+				while (mScene.load(std::memory_order_acquire) == lastscene)
+				{
+					SetupPause();
+					if (++spins == 256)
+					{
+						spins = 0;
+						if (std::chrono::steady_clock::now() - start > std::chrono::microseconds(WALK_SPINMICROSECONDS))
+						{
+							std::unique_lock<std::mutex> lock(mMutex);
+							mSleeping++;
+							while (mScene.load(std::memory_order_acquire) == lastscene) mWake.wait(lock);
+							mSleeping--;
+							start = std::chrono::steady_clock::now();
+						}
+					}
+				}
+			}
+			lastscene = mScene.load(std::memory_order_acquire);
+			if (index > mHelpers) continue;	// not needed in this scene
+
+			FWalker &w = *Walkers[index];
+			in_area = mArea;
+			try
+			{
+				WalkSlice(w, mRoot);
+			}
+			catch (...)
+			{
+				mErrors[index] = std::current_exception();
+			}
+			// even after an error, so that the setup thread doesn't wait for it forever
+			SetupThread->FinishStream(w.stream);
+			mDone.fetch_add(1, std::memory_order_acq_rel);
+		}
+	}
+
+public:
+	FWalker *Walkers[WALK_MAXWALKERS];	// [0] walks on the main thread
+
+	FWalkPool()
+	{
+		mScene.store(0);
+		mDone.store(0);
+		mHelpers = 0;
+		mRoot = NULL;
+		mArea = area_default;
+		mMXCSR = SetupThread != NULL ? SetupThread->MXCSR() : 0;
+		mThreads = 0;
+		mSleeping = 0;
+		for (int i = 0; i < WALK_MAXWALKERS; i++) Walkers[i] = new FWalker;
+	}
+
+	// Makes the threads for this many walkers. False if that fails.
+	bool Prepare(int walkers)
+	{
+		while (mThreads < walkers - 1)
+		{
+			try
+			{
+				// Like the setup thread, these live until the program ends.
+				std::thread *t = new std::thread(&FWalkPool::HelperLoop, this, mThreads + 1);
+				t->detach();
+				mThreads++;
+			}
+			catch (...)
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	void Start(int walkers, void *root)
+	{
+		mHelpers = walkers - 1;
+		mRoot = root;
+		mArea = in_area;
+		for (int i = 0; i < walkers; i++) mErrors[i] = nullptr;
+		mDone.store(0, std::memory_order_relaxed);
+		mScene.fetch_add(1, std::memory_order_acq_rel);
+		std::lock_guard<std::mutex> lock(mMutex);
+		if (mSleeping) mWake.notify_all();
+	}
+
+	// Waits for the walkers beside the main thread. Returns the first error.
+	std::exception_ptr Wait()
+	{
+		int spins = 0;
+		while (mDone.load(std::memory_order_acquire) < mHelpers)
+		{
+			SetupPause();
+			if (++spins > 4096) std::this_thread::yield();
+		}
+		for (int i = 1; i <= mHelpers; i++)
+		{
+			if (mErrors[i]) return mErrors[i];
+		}
+		return nullptr;
+	}
+};
+
+static FWalkPool *WalkPool;
+static int walklastwork;		// work of the last main view walk
+static bool walklastsplit;		// it was split
+static int walklastwalkers;
+static float walkbalance[WALK_BINS];	// where the work was in the last frames
+static bool walkbalancevalid;
+static float walkfractions[WALK_MAXWALKERS + 1];
+static int walkfractionsfor;	// walkers the slices are for, 0: make them again
+static TArray<unsigned> walkhackedmarks;
+static unsigned walkhackedstamp;
+static int walkvbotic = -1;
+static area_t walkarea;			// the deep water decision of the last frame
+static bool walkareavalid;
+
+// Walkers for this scene: 1 means walk it as one.
+static int WalkersForScene()
+{
+	if (!gl_OcclusionMainView || walkportal != NULL || GLPortal::GetRecursion() != 0) return 1;
+	static const void *levelkey;
+	static int levelsize;
+	if (levelkey != (void *)sectors || levelsize != numsectors + numsubsectors * 7)
+	{
+		// what was learned in the last level is no use here
+		levelkey = sectors;
+		levelsize = numsectors + numsubsectors * 7;
+		walkareavalid = false;
+		walkbalancevalid = false;
+		walkfractionsfor = 0;
+		walkvbotic = -1;
+	}
+	const int n = WalkThreadCount();
+	if (n < 2 || !FSetupThread::Usable()) return 1;
+	if (in_area == area_default && WalkHasDeepWater() && !walkareavalid) return 1;
+	if (walklastwork < (walklastsplit ? WALK_JOINWORK : WALK_SPLITWORK)) return 1;
+	if (WalkPool == NULL)
+	{
+		static bool failed = false;
+		if (failed) return 1;
+		try
+		{
+			WalkPool = new FWalkPool;
+		}
+		catch (...)
+		{
+			failed = true;
+			return 1;
+		}
+	}
+	if (!WalkPool->Prepare(n)) return 1;
+	return n;
+}
+
+template<class T> static void WalkPrepareArray(TArray<T> &a, int size)
+{
+	if (a.Size() != (unsigned)size)
+	{
+		a.Resize(size);
+		if (size > 0) memset(&a[0], 0, size * sizeof(T));
+	}
+}
+
+// Clips everything outside the walker's slice, then walks.
+static void WalkSlice(FWalker &w, void *root)
+{
+	w.clip->ClearRanges();
+	if (w.frustum) w.clip->SafeAddClipRange(w.frustumhi, w.frustumlo);
+	w.clip->SafeAddClipRange(w.sliceend, w.slicestart);
+	RenderBSPNode(w, root);
+}
+
+// Slice borders, as fractions of the view, from where the work was.
+static void WalkMakeSlices(int n)
+{
+	walkfractions[0] = 0;
+	walkfractions[n] = 1;
+	double total = 0;
+	if (walkbalancevalid)
+	{
+		for (int b = 0; b < WALK_BINS; b++) total += walkbalance[b];
+	}
+	if (total <= 0)
+	{
+		for (int i = 1; i < n; i++) walkfractions[i] = float(i) / n;
+		return;
+	}
+	double sum = 0;
+	int b = 0;
+	for (int i = 1; i < n; i++)
+	{
+		const double target = total * i / n;
+		while (b < WALK_BINS && sum + walkbalance[b] < target) sum += walkbalance[b++];
+		double f = b;
+		if (b < WALK_BINS && walkbalance[b] > 0) f += (target - sum) / walkbalance[b];
+		walkfractions[i] = float(f / WALK_BINS);
+	}
+	// keep every slice at least a little wide, and in order
+	const float minwidth = 0.25f / n;
+	for (int i = 1; i < n; i++)
+	{
+		walkfractions[i] = MAX(walkfractions[i], walkfractions[i - 1] + minwidth);
+	}
+	for (int i = n - 1; i >= 1; i--)
+	{
+		walkfractions[i] = MIN(walkfractions[i], walkfractions[i + 1] - minwidth);
+	}
+}
+
+static void SplitWalk(void *root, int n)
+{
+	// The view in pseudo angles, like the main clipper has it (see RenderViewpoint)
+	const angle_t a1 = GLRenderer->FrustumAngle();
+	const bool all = a1 >= ANGLE_180;
+	angle_t lo, hi;
+	double span;
+	if (all)
+	{
+		lo = hi = Clipper::ToPseudo(viewangle + ANGLE_180);	// the seam is behind the viewer
+		span = 4294967296.0;
+	}
+	else
+	{
+		lo = Clipper::ToPseudo(viewangle - a1);
+		hi = Clipper::ToPseudo(viewangle + a1);
+		span = (double)angle_t(hi - lo);
+	}
+	if (walkfractionsfor != n)
+	{
+		WalkMakeSlices(n);
+		walkfractionsfor = n;
+	}
+	const bool areashadow = in_area == area_default && WalkHasDeepWater();
+	if (areashadow) in_area = walkarea;
+
+	// Things that only one thread may do before the walkers start
+	if (walkvbotic != gametic)
+	{
+		// Sectors only move in game tics. Moving sectors aren't updated anyway.
+		walkvbotic = gametic;
+		for (int i = 0; i < numsectors; i++) walkvbo->CheckUpdate(&sectors[i]);
+	}
+	if (po_NumPolyobjs > 0)
+	{
+		for (int i = 0; i < numsubsectors; i++)
+		{
+			subsector_t *sub = &subsectors[i];
+			if (sub->polys != NULL && (sub->BSP == NULL || sub->BSP->bDirty)) sub->BuildPolyBSP();
+		}
+	}
+
+	for (int i = 0; i < n; i++)
+	{
+		FWalker &w = *WalkPool->Walkers[i];
+		w.parallel = true;
+		w.main = i == 0;
+		w.stream = i;
+		w.clip = &w.ownclip;
+		if (i == 0)
+		{
+			// the main thread's own arrays
+			w.angles = numvertexes > 0 ? &WalkClipAngles[0] : NULL;
+			w.linevalid = numlines > 0 ? &WalkLineValid[0] : NULL;
+		}
+		else
+		{
+			WalkPrepareArray(w.ownangles, numvertexes);
+			WalkPrepareArray(w.ownlinevalid, numlines);
+			w.angles = numvertexes > 0 ? &w.ownangles[0] : NULL;
+			w.linevalid = numlines > 0 ? &w.ownlinevalid[0] : NULL;
+		}
+		if (w.ownsectordone.Size() != (unsigned)numsectors || ++w.walkno == 0)
+		{
+			w.ownsectordone.Resize(numsectors);
+			w.ownsectorseen.Resize(numsectors);
+			if (numsectors > 0)
+			{
+				memset(&w.ownsectordone[0], 0, numsectors * sizeof(unsigned));
+				memset(&w.ownsectorseen[0], 0, numsectors * sizeof(unsigned));
+			}
+			w.walkno = 1;
+		}
+		w.sectordone = numsectors > 0 ? &w.ownsectordone[0] : NULL;
+		w.sectorseen = numsectors > 0 ? &w.ownsectorseen[0] : NULL;
+		w.slicestart = lo + angle_t(walkfractions[i] * span);
+		w.sliceend = lo + angle_t(walkfractions[i + 1] * span);
+		if (i == n - 1) w.sliceend = all ? lo + angle_t(span - 1) : hi;
+		w.frustum = !all;
+		w.frustumlo = lo;
+		w.frustumhi = hi;
+		w.lines = w.work = w.occskipped = 0;
+		w.areashadow = areashadow;
+		w.areadecided = false;
+		w.areadecision = area_default;
+		w.areadist = 0;
+		w.occqueue.Clear();
+		w.occinside.Clear();
+		w.seen.Clear();
+		w.hacked.Clear();
+		w.mapped.Clear();
+		w.drawn.Clear();
+		w.processed.Clear();
+		memset(w.bins, 0, sizeof(w.bins));
+		w.binpending = 0;
+		w.binlo = lo;
+		w.binscale = WALK_BINS / span;
+	}
+
+	SetupThread->BeginScene(n, true);
+	WalkPool->Start(n, root);
+	std::exception_ptr error;
+	try
+	{
+		WalkSlice(*WalkPool->Walkers[0], root);
+	}
+	catch (...)
+	{
+		error = std::current_exception();
+	}
+	SetupThread->FinishStream(0);
+	std::exception_ptr helpererror = WalkPool->Wait();
+	if (!error) error = helpererror;
+	if (error)
+	{
+		SetupThread->EndScene(true);
+		std::rethrow_exception(error);
+	}
+	SetupThread->EndScene(false);
+
+	// What only one thread may do, in the order of the slices
+	if (walkhackedmarks.Size() != (unsigned)numsubsectors || ++walkhackedstamp == 0)
+	{
+		walkhackedmarks.Resize(numsubsectors);
+		if (numsubsectors > 0) memset(&walkhackedmarks[0], 0, numsubsectors * sizeof(unsigned));
+		walkhackedstamp = 1;
+	}
+	float bins[WALK_BINS] = { 0 };
+	int work = 0;
+	bool areadecided = false;
+	double areadist = 0;
+	area_t area = area_default;
+	for (int i = 0; i < n; i++)
+	{
+		FWalker &w = *WalkPool->Walkers[i];
+		if (w.areadecided && (!areadecided || w.areadist < areadist))
+		{
+			areadecided = true;
+			areadist = w.areadist;
+			area = w.areadecision;
+		}
+		rendered_lines += w.lines;
+		work += w.work;
+		Occ_Collect(w);
+		for (unsigned j = 0; j < w.seen.Size(); j++)
+		{
+			w.seen[j]->validcount = validcount;
+			w.seen[j]->MoreFlags |= SECF_DRAWN;
+		}
+		for (unsigned j = 0; j < w.mapped.Size(); j++) w.mapped[j]->flags |= ML_MAPPED;
+		for (unsigned j = 0; j < w.drawn.Size(); j++) w.drawn[j]->flags |= SSECF_DRAWN;
+		for (unsigned j = 0; j < w.processed.Size(); j++)
+		{
+			subsector_t *sub = w.processed[j];
+			gl_drawinfo->ss_renderflags[sub-subsectors] = (sub->numlines > 2) ? SSRF_PROCESSED|SSRF_RENDERALL : SSRF_PROCESSED;
+		}
+		for (unsigned j = 0; j < w.hacked.Size(); j++)
+		{
+			unsigned &mark = walkhackedmarks[unsigned(w.hacked[j] - subsectors)];
+			if (mark != walkhackedstamp)
+			{
+				mark = walkhackedstamp;
+				gl_drawinfo->AddHackedSubsector(w.hacked[j]);
+			}
+		}
+		for (int b = 0; b < WALK_BINS; b++) bins[b] += w.bins[b];
+	}
+
+	// Smooth over a few frames, so the slices don't jump around.
+	double total = 0;
+	for (int b = 0; b < WALK_BINS; b++) total += bins[b];
+	int mostwork = 0;
+	for (int i = 0; i < n; i++) mostwork = MAX(mostwork, WalkPool->Walkers[i]->work);
+	if (total > 0)
+	{
+		// new slices when one walker has a fifth more work than the average
+		if (mostwork * n > work * 6 / 5) walkfractionsfor = 0;
+		for (int b = 0; b < WALK_BINS; b++)
+		{
+			const float share = float(bins[b] / total);
+			walkbalance[b] = walkbalancevalid ? walkbalance[b] * 0.5f + share * 0.5f : share;
+		}
+		walkbalancevalid = true;
+	}
+	if (areashadow) walkarea = area;	// stays valid
+	walklastwork = work;
+	walklastsplit = true;
+	walklastwalkers = n;
 }
 
 //==========================================================================
@@ -1981,12 +2762,34 @@ void gl_RenderBSPNode (void *node)
 {
 	StartWalk();
 	Occ_BeginWalk();
+
+	const int walkers = WalkersForScene();
+	if (walkers > 1)
+	{
+		SplitWalk(node, walkers);
+		return;
+	}
+
+	FWalker &w = MainWalker;
+	w.clip = &clipper;
+	w.angles = numvertexes > 0 ? &WalkClipAngles[0] : NULL;
+	w.linevalid = numlines > 0 ? &WalkLineValid[0] : NULL;
+	w.sectordone = numsectors > 0 ? &WalkSectorDone[0] : NULL;
+	w.sectorseen = NULL;
+	w.stream = 0;
+	w.parallel = false;
+	w.main = true;
+	w.work = w.occskipped = 0;
+	w.occqueue.Clear();
+	w.occinside.Clear();
+
 	setupcandidate = FSetupThread::Usable();
 	setupthreaded = false;
 	inlinewalls = 0;
+	const area_t startarea = in_area;
 	try
 	{
-		RenderBSPNode(node);
+		RenderBSPNode(w, node);
 	}
 	catch(...)
 	{
@@ -1999,4 +2802,31 @@ void gl_RenderBSPNode (void *node)
 		SetupThread->EndScene(false);
 	}
 	setupthreaded = setupcandidate = false;
+	Occ_Collect(w);
+	if (gl_OcclusionMainView && walkportal == NULL && GLPortal::GetRecursion() == 0)
+	{
+		// what split walks of the next frames start with
+		walkarea = in_area;
+		walkareavalid = startarea == area_default;
+		walklastwork = w.work;
+		walklastsplit = false;
+		walklastwalkers = 1;
+	}
+}
+
+CCMD(gl_walkthreads_info)
+{
+	Printf("%d cores. Split walks would use %d walkers (gl_walkthreads %d).\n", WalkCores(), WalkThreadCount(), (int)gl_walkthreads);
+	if (WalkThreadCount() < 2)
+	{
+		Printf("The walk isn't split: that needs at least 4 cores and gl_walkthreads 0 or more than 1.\n");
+	}
+	Printf("The last main view was walked by %d walker%s, with %d work (split from %d, back to one walker below %d).\n",
+		walklastwalkers, walklastwalkers == 1 ? "" : "s", walklastwork, (int)WALK_SPLITWORK, (int)WALK_JOINWORK);
+	if (walklastsplit)
+	{
+		Printf("Slices:");
+		for (int i = 0; i < walklastwalkers; i++) Printf(" %.0f%%", (walkfractions[i + 1] - walkfractions[i]) * 100);
+		Printf(" of the view\n");
+	}
 }

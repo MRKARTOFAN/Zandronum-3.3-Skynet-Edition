@@ -116,6 +116,34 @@ void gl_ParseDefs();
 //-----------------------------------------------------------------------------
 angle_t FGLRenderer::FrustumAngle()
 {
+	// How far the view reaches to the sides, seen from above. The corners of
+	// the view at distance 1 are (+-tx, +-ty, 1). Turned up or down by the
+	// pitch, a corner moves this much forward or back: cos(pitch) - ty *
+	// sin(pitch) for the corner further up (or down). If that's 0 or less,
+	// the view goes over the top and you can see all around. Otherwise the
+	// sides are atan(tx / that) away from the view direction.
+	// The old formula below was a rough guess that gave much more than that
+	// when looking up or down, and all around from 46 degrees on.
+	{
+		float pr[16];
+		glGetFloatv(GL_PROJECTION_MATRIX, pr);
+		if (pr[0] != 0 && pr[5] != 0 && pr[11] != 0)
+		{
+			double tx = (1 + fabs(pr[8])) / fabs(pr[0]);	// pr[8]: off center with stereo 3D
+			double ty = (1 + fabs(pr[9])) / fabs(pr[5]);
+			if (mAngles.Roll.Degrees != 0)
+			{
+				tx = ty = sqrt(tx * tx + ty * ty);
+			}
+			const double pitch = fabs(mAngles.Pitch.Degrees) * (M_PI / 180);
+			const double forward = cos(pitch) - ty * sin(pitch);
+			if (forward <= 0.001) return 0xffffffff;
+			const double half = atan(tx / forward) * (180 / M_PI) + 2;	// 2 degrees more, like the old formula
+			if (half >= 180) return 0xffffffff;
+			return FLOAT_TO_ANGLE(half);
+		}
+	}
+
 	float tilt= fabs(mAngles.Pitch);
 
 	// If the pitch is larger than this you can look all around at a FOV of 90°

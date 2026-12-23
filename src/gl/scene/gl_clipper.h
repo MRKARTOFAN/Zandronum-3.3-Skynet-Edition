@@ -13,7 +13,7 @@ class ClipNode
 	
 	ClipNode *prev, *next;
 	angle_t start, end;
-	static ClipNode * freelist;
+	static thread_local ClipNode * freelist;	// per thread, for the walkers of split walks
 
 	bool operator== (const ClipNode &other)
 	{
@@ -69,12 +69,18 @@ public:
 
 	Clipper()
 	{
-		clipnodes=cliphead=NULL;
+		clipnodes=cliphead=silhouette=NULL;
 	}
 
 	~Clipper();
 
 	void Clear();
+	void ClearRanges();	// like Clear, but anglecache stays: for the walkers of split walks
+
+	static angle_t ToPseudo(angle_t ang)
+	{
+		return AngleToPseudo(ang);
+	}
 
 
 	void SetSilhouette();
