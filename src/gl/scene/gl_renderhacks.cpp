@@ -143,6 +143,7 @@ void FDrawInfo::AddOtherCeilingPlane(int sector, gl_subsectorrendernode * node)
 //==========================================================================
 void FDrawInfo::AddUpperMissingTexture(side_t * side, subsector_t *sub, fixed_t backheight)
 {
+	if (gl_WallSideEffect()) return;	// the wall cache only checks a wall
 	if (!side->segs[0]->backsector) return;
 
 	totalms.Clock();
@@ -200,6 +201,7 @@ void FDrawInfo::AddUpperMissingTexture(side_t * side, subsector_t *sub, fixed_t 
 //==========================================================================
 void FDrawInfo::AddLowerMissingTexture(side_t * side, subsector_t *sub, fixed_t backheight)
 {
+	if (gl_WallSideEffect()) return;	// the wall cache only checks a wall
 	sector_t *backsec = side->segs[0]->backsector;
 	if (!backsec) return;
 	if (backsec->transdoor)

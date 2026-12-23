@@ -1150,8 +1150,11 @@ FMaterial * FMaterial::ValidateTexture(FTextureID no, bool translate)
 //
 //==========================================================================
 
+void gl_ResetWallCache();
+
 void FMaterial::FlushAll()
 {
+	gl_ResetWallCache();	// it has pointers to materials
 	gl_SpriteAtlas.Reset();
 	for(int i=mMaterials.Size()-1;i>=0;i--)
 	{
