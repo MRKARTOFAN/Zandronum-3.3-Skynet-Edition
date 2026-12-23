@@ -515,7 +515,9 @@ class FSetupThread
 			case FSetupJob::BackDirect:	back = job.back; break;
 			case FSetupJob::BackFake:	back = gl_FakeFlat(job.back, &ctx.backbuf, (area_t)job.backarea, true); break;
 			}
-			gl_ProcessWall((seg_t *)job.data, front, back, job.sub);
+			GLWall wall;
+			wall.sub = job.sub;
+			wall.Process((seg_t *)job.data, front, back);
 			break;
 		}
 
@@ -960,7 +962,9 @@ static void AddLine (FWalker &w, seg_t *seg)
 			}
 			else
 			{
-				gl_ProcessWall(seg, w.sector, backsector, w.sub);
+				GLWall wall;
+				wall.sub = w.sub;
+				wall.Process(seg, w.sector, backsector);
 			}
 			if (w.parallel) w.lines++;
 			else rendered_lines++;

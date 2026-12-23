@@ -91,11 +91,6 @@ struct GLSectorPlane
 
 
 
-// Makes the walls of a line side, or takes them from the wall cache (see gl_walls.cpp)
-void gl_ProcessWall(seg_t *seg, sector_t *frontsector, sector_t *backsector, subsector_t *sub);
-void gl_ResetWallCache();
-bool gl_WallSideEffect();
-
 class GLWall
 {
 public:

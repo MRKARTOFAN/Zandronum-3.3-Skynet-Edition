@@ -169,13 +169,8 @@ FBaseCVar::~FBaseCVar ()
 	}
 }
 
-// Counts all changes of cvars, so that things saved from what they were
-// (the OpenGL renderer's wall cache) can tell when they must be made again.
-int CVarChangeCount;
-
 void FBaseCVar::ForceSet (UCVarValue value, ECVarType type, bool nouserinfosend)
 {
-	CVarChangeCount++;
 	DoSet (value, type);
 	if ((Flags & CVAR_USERINFO) && !nouserinfosend && !(Flags & CVAR_IGNORE))
 		D_UserInfoChanged (this);
@@ -1222,7 +1217,6 @@ void FBaseCVar::ResetColors ()
 	{
 		if (var->GetRealType () == CVAR_Color)
 		{
-			CVarChangeCount++;
 			var->DoSet (var->GetGenericRep (CVAR_Int), CVAR_Int);
 		}
 		var = var->m_Next;
