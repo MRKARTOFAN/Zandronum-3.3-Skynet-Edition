@@ -75,6 +75,10 @@ extern long gl_frameMS;
 //
 //==========================================================================
 
+// see FShaderManager::CheckShaderSources
+static bool gl_shaderlightbuffer = true;
+static bool gl_shaderpremultiply = true;
+
 bool FShader::Load(const char * name, const char * vert_prog_lump, const char * frag_prog_lump, const char * proc_prog_lump, const char * defines)
 {
 	static char buffer[10000];
@@ -324,7 +328,7 @@ FShaderContainer::FShaderContainer(const char *ShaderName, const char *ShaderPat
 				FString str;
 				if ((i&4) != 0)
 				{
-					const bool lightbuffer = !!(gl.flags & RFL_TEXTUREBUFFER);
+					const bool lightbuffer = !!(gl.flags & RFL_TEXTUREBUFFER) && gl_shaderlightbuffer;
 					if (gl.shadermodel != 4 || (!lightbuffer && gl.maxuniforms < 1024))
 					{
 						shader[i] = NULL;
@@ -362,7 +366,7 @@ FShaderContainer::FShaderContainer(const char *ShaderName, const char *ShaderPat
 
 	// Translucent sprites with premultiplied alpha. These never glow and never have shader lights.
 	memset(shader_pm, 0, sizeof(shader_pm));
-	if (gl.shadermodel == 4)
+	if (gl.shadermodel == 4 && gl_shaderpremultiply)
 	{
 		for (int i = 0; i < 4; i++)
 		{
@@ -522,6 +526,48 @@ static const FEffectShader effectshaders[]=
 //
 //==========================================================================
 
+//==========================================================================
+//
+// Mods can replace main.fp and main.vp with versions made for older
+// engines, or bring texture shaders (HardwareShader in GLDEFS) that read the
+// lights and lightrange uniforms. Those know neither the light buffer nor
+// premultiplied sprites, so each is only used when all shader code has it.
+// Without them, lights go through the uniforms as before and translucent
+// sprites are drawn the old way.
+//
+//==========================================================================
+
+static bool ShaderLumpHas(const char *lumpname, const char *text)
+{
+	const int lump = Wads.CheckNumForFullName(lumpname);
+	if (lump < 0) return false;
+	FMemLump data = Wads.ReadLump(lump);
+	return strstr(data.GetString().GetChars(), text) != NULL;
+}
+
+void FShaderManager::CheckShaderSources()
+{
+	gl_shaderlightbuffer = ShaderLumpHas("shaders/glsl/main.fp", "LIGHTBUFFER") && ShaderLumpHas("shaders/glsl/main.vp", "LIGHTBUFFER");
+	gl_shaderpremultiply = ShaderLumpHas("shaders/glsl/main.fp", "PREMULTIPLY") && ShaderLumpHas("shaders/glsl/main.vp", "PREMULTIPLY");
+	if (!gl_shaderlightbuffer || !gl_shaderpremultiply)
+	{
+		Printf("A mod replaces the main shaders: %s\n", !gl_shaderlightbuffer ? "no light buffer and no premultiplied sprites" : "no premultiplied sprites");
+	}
+	for (unsigned i = 0; i < usershaders.Size() && gl_shaderlightbuffer; i++)
+	{
+		if (ShaderLumpHas(usershaders[i], "lights") || ShaderLumpHas(usershaders[i], "lightrange"))
+		{
+			Printf("Shader %s uses the light uniforms: no light buffer\n", usershaders[i].GetChars());
+			gl_shaderlightbuffer = false;
+		}
+	}
+}
+
+bool FShaderManager::LightBufferOK() const
+{
+	return gl_shaderlightbuffer;
+}
+
 FShaderManager::FShaderManager()
 {
 	CompileShaders();
@@ -559,6 +605,7 @@ void FShaderManager::Recompile()
 void FShaderManager::CompileShaders()
 {
 	mActiveShader = mEffectShaders[0] = mEffectShaders[1] = NULL;
+	CheckShaderSources();
 	if (gl.shadermodel > 0)
 	{
 		for(int i=0;defaultshaders[i].ShaderName != NULL;i++)

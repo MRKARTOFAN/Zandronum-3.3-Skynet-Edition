@@ -928,6 +928,7 @@ sector_t * FGLRenderer::RenderViewpoint (AActor * camera, GL_IRECT * bounds, flo
 	gl_OcclusionMainView = mainview && toscreen && !renderStereo;
 
 	sector_t * retval;
+	gl_LinkQueuedLights();
 	R_SetupFrame (camera);
 	SetViewArea();
 	if (mLightBuffer != NULL) mLightBuffer->Begin();

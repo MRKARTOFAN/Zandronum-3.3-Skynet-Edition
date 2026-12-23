@@ -7,6 +7,8 @@
 
 
 EXTERN_CVAR(Bool, gl_lights)
+
+void gl_LinkQueuedLights();
 EXTERN_CVAR(Bool, gl_attachedlights)
 
 class ADynamicLight;
@@ -100,6 +102,10 @@ public:
 	FLightNode * touching_sides;
 	fixed_t m_linkedRadius;		// the radius that was used by the last LinkLight call
 	FLightNode * touching_subsectors;
+	unsigned m_relinkSlot;		// place in the relink queue + 1, 0 if not in it
+
+	void QueueRelink();
+	void DequeueRelink();
 
 private:
 	float DistToSeg(seg_t *seg);

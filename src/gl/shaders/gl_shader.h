@@ -139,8 +139,12 @@ class FShaderManager
 
 	void Clean();
 	void CompileShaders();
+	void CheckShaderSources();
 	
 public:
+	// false if a mod's shaders don't know the light buffer
+	bool LightBufferOK() const;
+
 	FShaderManager();
 	~FShaderManager();
 	int Find(const char *mame);

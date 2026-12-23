@@ -84,7 +84,7 @@ bool gl_UseShaderLights()
 
 bool gl_UseLightBuffer()
 {
-	return gl_UseShaderLights() && GLRenderer->mLightBuffer != NULL;
+	return gl_UseShaderLights() && GLRenderer->mLightBuffer != NULL && GLRenderer->mShaderManager->LightBufferOK();
 }
 
 CVAR (Bool, gl_attachedlights, true, CVAR_ARCHIVE | CVAR_GLOBALCONFIG);

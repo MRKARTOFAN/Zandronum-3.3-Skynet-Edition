@@ -139,7 +139,11 @@ void ADynamicLight::Serialize(FArchive &arc)
 	arc << m_intensity[0] << m_intensity[1];
 
 	if (lighttype == PulseLight) arc << m_lastUpdate << m_cycler;
-	if (arc.IsLoading()) LinkLight();
+	if (arc.IsLoading())
+	{
+		m_relinkSlot = 0;
+		LinkLight();
+	}
 
 }
 
@@ -389,8 +393,10 @@ void ADynamicLight::UpdateLocation()
 		// real distance and radius anyway.
 		if (x!=oldx || y!=oldy || radius > m_linkedRadius || radius < m_linkedRadius / 2) 
 		{
-			//Update the light lists
-			LinkLight();
+			// Update the light lists, but only when the next frame is drawn: a
+			// light can move several times before that (several tics per frame,
+			// and state changes of its actor within one tic).
+			QueueRelink();
 		}
 	}
 }
@@ -437,11 +443,11 @@ size_t ADynamicLight::PointerSubstitution (DObject *old, DObject *notOld)
 static FreeList<FLightNode> freelist;
 int gl_numadditivelightnodes;
 
-FLightNode * AddLightNode(FLightNode ** thread, void * linkto, ADynamicLight * light, FLightNode *& nextnode, bool additive)
+FLightNode * AddLightNode(FLightNode ** thread, void * linkto, ADynamicLight * light, FLightNode *& nextnode, bool additive, bool search = true)
 {
 	FLightNode * node;
 
-	node = nextnode;
+	node = search ? nextnode : NULL;	// LinkLight starts with empty lists
 	while (node)
     {
 		if (node->targ==linkto)   // Already have a node for this sector?
@@ -553,7 +559,7 @@ void ADynamicLight::CollectWithinRadius(subsector_t *subSec, float radius)
 
 	subSec->validcount = ::validcount;
 
-	touching_subsectors = AddLightNode(&subSec->lighthead[additive], subSec, this, touching_subsectors, additive);
+	touching_subsectors = AddLightNode(&subSec->lighthead[additive], subSec, this, touching_subsectors, additive, false);
 
 	for (unsigned int i = 0; i < subSec->numlines; i++)
 	{
@@ -566,7 +572,7 @@ void ADynamicLight::CollectWithinRadius(subsector_t *subSec, float radius)
 			{
 				seg->linedef->validcount=validcount;
 				touching_sides = AddLightNode(&seg->sidedef->lighthead[additive], 
-											  seg->sidedef, this, touching_sides, additive);
+											  seg->sidedef, this, touching_sides, additive, false);
 			}
 		}
 
@@ -594,23 +600,13 @@ void ADynamicLight::CollectWithinRadius(subsector_t *subSec, float radius)
 
 void ADynamicLight::LinkLight()
 {
-	// mark the old light nodes
-	FLightNode * node;
-
+	// The old lists are dropped and made again. CollectWithinRadius visits
+	// every subsector and line once (validcount), so adding needs no search
+	// for nodes that are already there, which made relinking slow for lights
+	// that touch many surfaces.
 	m_linkedRadius = radius;
-	
-	node = touching_sides;
-	while (node)
-    {
-		node->lightsource = NULL;
-		node = node->nextTarget;
-    }
-	node = touching_subsectors;
-	while (node)
-    {
-		node->lightsource = NULL;
-		node = node->nextTarget;
-    }
+	while (touching_sides) touching_sides = DeleteLightNode(touching_sides);
+	while (touching_subsectors) touching_subsectors = DeleteLightNode(touching_subsectors);
 
 	if (radius>0)
 	{
@@ -622,31 +618,6 @@ void ADynamicLight::LinkLight()
 			float fradius = FIXED2FLOAT(radius);
 			CollectWithinRadius(subSec, fradius*fradius);
 		}
-	}
-		
-	// Now delete any nodes that won't be used. These are the ones where
-	// m_thing is still NULL.
-	
-	node = touching_sides;
-	while (node)
-	{
-		if (node->lightsource == NULL)
-		{
-			node = DeleteLightNode(node);
-		}
-		else
-			node = node->nextTarget;
-	}
-
-	node = touching_subsectors;
-	while (node)
-	{
-		if (node->lightsource == NULL)
-		{
-			node = DeleteLightNode(node);
-		}
-		else
-			node = node->nextTarget;
 	}
 }
 
@@ -674,8 +645,48 @@ void ADynamicLight::UnlinkLight ()
 	while (touching_subsectors) touching_subsectors = DeleteLightNode(touching_subsectors);
 }
 
+//==========================================================================
+//
+// Lights that moved are relinked once before a frame is drawn. Only the
+// renderer uses the light lists, and only the main thread changes them:
+// gl_LinkQueuedLights is called before the scene is set up.
+//
+//==========================================================================
+
+static TArray<ADynamicLight *> RelinkQueue;
+
+void ADynamicLight::QueueRelink()
+{
+	if (m_relinkSlot == 0) m_relinkSlot = RelinkQueue.Push(this) + 1;
+}
+
+void ADynamicLight::DequeueRelink()
+{
+	if (m_relinkSlot == 0) return;
+	const unsigned i = m_relinkSlot - 1;
+	ADynamicLight *last = RelinkQueue.Last();
+	RelinkQueue[i] = last;
+	last->m_relinkSlot = i + 1;
+	RelinkQueue.Pop();
+	m_relinkSlot = 0;
+}
+
+void gl_LinkQueuedLights()
+{
+	// With lights off, nothing reads the lists. They're updated when lights are turned on again.
+	if (!gl_lights) return;
+	for (unsigned i = 0; i < RelinkQueue.Size(); i++)
+	{
+		ADynamicLight *light = RelinkQueue[i];
+		light->m_relinkSlot = 0;
+		light->LinkLight();
+	}
+	RelinkQueue.Clear();
+}
+
 void ADynamicLight::Destroy()
 {
+	DequeueRelink();
 	UnlinkLight();
 	Super::Destroy();
 }
