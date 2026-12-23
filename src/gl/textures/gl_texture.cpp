@@ -352,6 +352,7 @@ void FTexture::GetGlowColor(float *data)
 {
 	if (gl_info.bGlowing && gl_info.GlowColor == 0)
 	{
+		gl_SetupHelperCheck();
 		int w, h;
 		unsigned char *buffer = GLRenderer->GetTextureBuffer(this, w, h);
 

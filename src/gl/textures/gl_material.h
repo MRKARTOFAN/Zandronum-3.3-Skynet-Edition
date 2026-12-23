@@ -7,6 +7,17 @@
 #include "gl/textures/gl_hwtexture.h"
 #include "gl/renderer/gl_colormap.h"
 #include "i_system.h"
+#include <atomic>
+
+// Wall threads (see FSetupThread in gl_bsp.cpp): a wall made on one of them
+// must not create or change anything shared. Where it would, it stops with
+// FSetupHelperAbort and the setup thread makes the wall again.
+struct FSetupHelperAbort {};
+extern thread_local bool gl_insetuphelper;
+inline void gl_SetupHelperCheck()
+{
+	if (gl_insetuphelper) throw FSetupHelperAbort();
+}
 
 EXTERN_CVAR(Bool, gl_precache)
 
@@ -116,6 +127,7 @@ class FMaterial
 
 	FGLTexture *mBaseLayer;	
 	TArray<FTextureLayer> mTextureLayers;
+	std::atomic<bool> mReady;	// fully made: the wall threads may use it
 	int mShaderIndex;
 
 	short LeftOffset[3];
@@ -139,6 +151,11 @@ public:
 	FMaterial(FTexture *tex, bool forceexpand);
 	~FMaterial();
 	void Precache();
+	bool IsReady() const
+	{
+		return mReady.load(std::memory_order_acquire);
+	}
+
 	bool isMasked() const
 	{
 		return !!mBaseLayer->tex->bMasked;
@@ -241,6 +258,7 @@ public:
 	{
 		if (mBaseLayer->bIsTransparent == -1) 
 		{
+			gl_SetupHelperCheck();
 			if (!mBaseLayer->tex->bHasCanvas)
 			{
 				int w, h;

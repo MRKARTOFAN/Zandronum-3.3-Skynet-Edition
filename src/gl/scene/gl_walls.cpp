@@ -97,6 +97,14 @@ void GLWall::CheckGlowing()
 // 
 //
 //==========================================================================
+thread_local FWallSink *gl_wallsink;
+
+static inline void AddToDrawList(GLWall *wall, int list)
+{
+	if (gl_wallsink != NULL) gl_wallsink->Add(wall, list);
+	else gl_drawinfo->drawlists[list].AddWall(wall);
+}
+
 void GLWall::PutWall(bool translucent)
 {
 	GLPortal * portal;
@@ -122,6 +130,9 @@ void GLWall::PutWall(bool translucent)
 		2,		//RENDERWALL_FFBLOCK           // depends on render and texture settings
 		4,		//RENDERWALL_COLORLAYER        // color layer needs special handling
 	};
+
+	// portals are made on the setup thread
+	if (passflag[type] == 4 && type != RENDERWALL_COLORLAYER) gl_SetupHelperCheck();
 	
 	if (gltexture && gltexture->GetTransparent() && passflag[type] == 2)
 	{
@@ -142,7 +153,7 @@ void GLWall::PutWall(bool translucent)
 	{
 		viewdistance = P_AproxDistance( ((seg->linedef->v1->x+seg->linedef->v2->x)>>1) - viewx,
 											((seg->linedef->v1->y+seg->linedef->v2->y)>>1) - viewy);
-		gl_drawinfo->drawlists[GLDL_TRANSLUCENT].AddWall(this);
+		AddToDrawList(this, GLDL_TRANSLUCENT);
 	}
 	else if (passflag[type]!=4)	// non-translucent walls
 	{
@@ -197,13 +208,13 @@ void GLWall::PutWall(bool translucent)
 			if (gltexture->tex->gl_info.Brightmap && gl_BrightmapsActive()) list = GLDL_LIGHTBRIGHT;
 			if (flags & GLWF_GLOW) list = GLDL_LIGHTBRIGHT;
 		}
-		gl_drawinfo->drawlists[list].AddWall(this);
+		AddToDrawList(this, list);
 
 	}
 	else switch (type)
 	{
 	case RENDERWALL_COLORLAYER:
-		gl_drawinfo->drawlists[GLDL_TRANSLUCENT].AddWall(this);
+		AddToDrawList(this, GLDL_TRANSLUCENT);
 		break;
 
 	// portals don't go into the draw list.
@@ -319,7 +330,7 @@ void GLWall::SplitWall(sector_t * frontsector, bool translucent)
 	{
 		return;
 	}
-	::SplitWall.Clock();
+	if (!gl_insetuphelper) ::SplitWall.Clock();
 
 #ifdef _DEBUG
 	if (seg->linedef-lines==1)
@@ -392,7 +403,7 @@ void GLWall::SplitWall(sector_t * frontsector, bool translucent)
 					copyWall1.lorgt.u = copyWall2.lolft.u = lolft.u + coeff * (lorgt.u-lolft.u);
 					copyWall1.lorgt.v = copyWall2.lolft.v = lolft.v + coeff * (lorgt.v-lolft.v);
 
-					::SplitWall.Unclock();
+					if (!gl_insetuphelper) ::SplitWall.Unclock();
 
 					copyWall1.SplitWall(frontsector, translucent);
 					copyWall2.SplitWall(frontsector, translucent);
@@ -435,7 +446,7 @@ void GLWall::SplitWall(sector_t * frontsector, bool translucent)
 					copyWall1.lorgt.u = copyWall2.lolft.u = lolft.u + coeff * (lorgt.u-lolft.u);
 					copyWall1.lorgt.v = copyWall2.lolft.v = lolft.v + coeff * (lorgt.v-lolft.v);
 
-					::SplitWall.Unclock();
+					if (!gl_insetuphelper) ::SplitWall.Unclock();
 
 					copyWall1.SplitWall(frontsector, translucent);
 					copyWall2.SplitWall(frontsector, translucent);
@@ -456,7 +467,7 @@ void GLWall::SplitWall(sector_t * frontsector, bool translucent)
 				lightlevel=ll;
 				Colormap=lc;
 
-				::SplitWall.Unclock();
+				if (!gl_insetuphelper) ::SplitWall.Unclock();
 
 				return;
 			}
@@ -478,7 +489,7 @@ void GLWall::SplitWall(sector_t * frontsector, bool translucent)
 			}
 			if (ztop[0]==zbottom[0] && ztop[1]==zbottom[1]) 
 			{
-				::SplitWall.Unclock();
+				if (!gl_insetuphelper) ::SplitWall.Unclock();
 				return;
 			}
 		}
@@ -493,7 +504,7 @@ void GLWall::SplitWall(sector_t * frontsector, bool translucent)
 	lightlevel=ll;
 	Colormap=lc;
 	flags &= ~GLWF_NOSPLITUPPER;
-	::SplitWall.Unclock();
+	if (!gl_insetuphelper) ::SplitWall.Unclock();
 }
 
 
@@ -1086,7 +1097,7 @@ void GLWall::DoMidTexture(seg_t * seg, bool drawfogboundary,
 
 				t=1;
 			}
-			render_texsplit+=t;
+			if (!gl_insetuphelper) render_texsplit+=t;
 		}
 		else
 		{
@@ -1508,8 +1519,8 @@ void GLWall::Process(seg_t *seg, sector_t * frontsector, sector_t * backsector)
 		glseg.fracright=1;
 		if (gl_seamless)
 		{
-			if (v1->dirty) gl_RecalcVertexHeights(v1);
-			if (v2->dirty) gl_RecalcVertexHeights(v2);
+			if (v1->dirty) { gl_SetupHelperCheck(); gl_RecalcVertexHeights(v1); }
+			if (v2->dirty) { gl_SetupHelperCheck(); gl_RecalcVertexHeights(v2); }
 		}
 	}
 	else	// polyobjects must be rendered per seg.
@@ -1682,6 +1693,7 @@ void GLWall::Process(seg_t *seg, sector_t * frontsector, sector_t * backsector)
 				}
 				else if (!(seg->sidedef->Flags & WALLF_POLYOBJ))
 				{
+					gl_SetupHelperCheck();
 					gl_drawinfo->AddUpperMissingTexture(seg->sidedef, sub, bch1a);
 				}
 			}
@@ -1751,6 +1763,7 @@ void GLWall::Process(seg_t *seg, sector_t * frontsector, sector_t * backsector)
 			else if (backsector->GetTexture(sector_t::floor)!=skyflatnum && 
 				!(seg->sidedef->Flags & WALLF_POLYOBJ))
 			{
+				gl_SetupHelperCheck();
 				gl_drawinfo->AddLowerMissingTexture(seg->sidedef, sub, bfh1);
 			}
 		}

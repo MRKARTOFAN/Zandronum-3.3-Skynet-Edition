@@ -370,4 +370,11 @@ void gl_GetLightForThing(AActor * thing, float upper, float lower, float & r, fl
 
 
 
+// Where PutWall puts walls instead of the draw lists (wall threads, see gl_bsp.cpp)
+struct FWallSink
+{
+	virtual void Add(GLWall *wall, int list) = 0;
+};
+extern thread_local FWallSink *gl_wallsink;
+
 #endif

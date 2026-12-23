@@ -605,6 +605,7 @@ int FMaterial::mMaxBound;
 FMaterial::FMaterial(FTexture * tx, bool forceexpand)
 {
 	assert(tx->gl_info.Material == NULL);
+	mReady.store(false);	// before the pointer to it is stored (seq_cst: a full barrier)
 
 	bool expanded = tx->UseType == FTexture::TEX_Sprite || 
 					tx->UseType == FTexture::TEX_SkinSprite || 
@@ -728,6 +729,7 @@ FMaterial::FMaterial(FTexture * tx, bool forceexpand)
 			}
 		}
 	}
+	mReady.store(true, std::memory_order_release);
 }
 
 //===========================================================================
@@ -1131,7 +1133,12 @@ FMaterial * FMaterial::ValidateTexture(FTexture * tex)
 		if (gltex == NULL) 
 		{
 			//@sync-tex
+			gl_SetupHelperCheck();
 			gltex = new FMaterial(tex, false);
+		}
+		else if (gl_insetuphelper && !gltex->IsReady())
+		{
+			throw FSetupHelperAbort();	// still being made on another thread
 		}
 		return gltex;
 	}

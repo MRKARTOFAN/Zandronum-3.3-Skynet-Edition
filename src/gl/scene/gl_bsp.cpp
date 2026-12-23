@@ -52,6 +52,7 @@
 #include "gl/scene/gl_clipper.h"
 #include "gl/scene/gl_portal.h"
 #include "gl/scene/gl_wall.h"
+#include "gl/textures/gl_material.h"
 #include "gl/utility/gl_clock.h"
 #include "gl/system/gl_interface.h"
 #include "gl/renderer/gl_renderstate.h"
@@ -324,6 +325,38 @@ static inline void WalkMarkMapped(FWalker &w, line_t *line)
 //==========================================================================
 
 CVAR(Bool, gl_setupthread, true, CVAR_ARCHIVE|CVAR_GLOBALCONFIG)
+EXTERN_CVAR(Bool, gl_seamless)
+
+// Threads that make walls for the setup thread (see FSetupThread).
+// -1: one per spare core, up to 3. 0: none.
+CUSTOM_CVAR(Int, gl_wallthreads, -1, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
+{
+	if (self < -1) self = -1;
+	else if (self > 7) self = 7;
+}
+
+enum
+{
+	WALLHELPER_AUTOMAX = 3,		// most wall threads gl_wallthreads -1 uses
+	WALLHELPER_MAX = 7
+};
+
+thread_local bool gl_insetuphelper;	// this thread is a wall thread
+
+static int WalkCores();
+static int WalkThreadCount();
+
+// Wall threads for a scene. The cores the walk can use (the main thread and
+// the walkers of a split walk) and the setup thread come first.
+static int WallHelperCount()
+{
+	if (gl_wallthreads == 0) return 0;
+	const int cores = WalkCores();
+	int n = gl_wallthreads < 0 ? MIN<int>(cores - 1 - WalkThreadCount(), WALLHELPER_AUTOMAX) : (int)gl_wallthreads;
+	n = MIN<int>(n, cores - 2);
+	n = MIN<int>(n, WALLHELPER_MAX);
+	return MAX(n, 0);
+}
 
 struct FSetupJob
 {
@@ -408,6 +441,14 @@ class FSetupThread
 		sector_t backbuf;
 	};
 
+	// What became of a wall job (see the wall threads below)
+	struct FWallResult
+	{
+		std::atomic<unsigned> state;
+		unsigned short helper;
+		unsigned start, count;
+	};
+
 	// The jobs of one walker. A scene has one stream, or one per walker if
 	// its walk is split. The streams are run one after the other, in the
 	// order of the walkers, so the draw lists come out the same every time.
@@ -423,11 +464,19 @@ class FSetupThread
 		std::atomic<unsigned> mPublished;
 		std::atomic<bool> mFinished;
 		char mPad2[64];
+		std::atomic<unsigned> mHelperCursor;	// the next job for the wall threads
+		char mPadH[64];
 		FSetupJob *mChunks[MAXCHUNKS];
+		FWallResult *mResults[MAXCHUNKS];
 
 		FSetupJob &Job(unsigned i)
 		{
 			return mChunks[i >> CHUNKBITS][i & (CHUNKSIZE - 1)];
+		}
+
+		FWallResult &Result(unsigned i)
+		{
+			return mResults[i >> CHUNKBITS][i & (CHUNKSIZE - 1)];
 		}
 	};
 
@@ -457,6 +506,278 @@ class FSetupThread
 	TArray<unsigned> mLineDone, mThingsDone, mFlatsDone, mParticlesDone, mPortalDone;
 	std::unordered_set<seg_t *> mPolySegsDone;
 	unsigned mStamp;
+
+	//======================================================================
+	//
+	// Wall threads
+	//
+	// Making walls (GLWall::Process) is most of the setup thread's work. With
+	// spare cores, helper threads make walls ahead of it: each takes the next
+	// wall job of the scene, makes it and keeps what it would have put into
+	// the draw lists. When the setup thread comes to that job, it copies what
+	// was kept into the draw lists, so everything still goes in in the same
+	// order as without the helpers. A job no helper has started yet is made
+	// by the setup thread itself, so it never waits for one that hasn't
+	// started.
+	//
+	// A wall that would create or change something shared (portals, the
+	// missing texture lists, skies, a texture's first use, seamless vertex
+	// heights) stops on the helper with FSetupHelperAbort, and the setup
+	// thread makes it again. Flats, sprites and polyobject walls are made by
+	// the setup thread as before.
+	//
+	//======================================================================
+
+	enum
+	{
+		RESULT_FREE,		// nobody has started this job
+		RESULT_BUSY,		// someone is making it
+		RESULT_KEPT,		// a helper made it and kept the walls
+		RESULT_RETRY		// the setup thread must make it
+	};
+
+	struct FWallRecord
+	{
+		GLWall wall;
+		int list;
+	};
+
+	struct FWallHelper : public FWallSink
+	{
+		enum
+		{
+			RECORDBITS = 9,
+			RECORDCHUNK = 1 << RECORDBITS,
+			MAXRECORDCHUNKS = 2048		// a million walls per scene
+		};
+
+		FWallRecord *mRecords[MAXRECORDCHUNKS];
+		unsigned mCount;		// walls kept in this scene
+		int mIndex;
+		std::thread *mThread;
+		FContext mContext;
+
+		FWallHelper(int index) : mCount(0), mIndex(index), mThread(NULL)
+		{
+			memset(mRecords, 0, sizeof(mRecords));
+		}
+
+		FWallRecord &Record(unsigned i)
+		{
+			return mRecords[i >> RECORDBITS][i & (RECORDCHUNK - 1)];
+		}
+
+		// PutWall calls this instead of putting the wall into a draw list.
+		virtual void Add(GLWall *wall, int list)
+		{
+			const unsigned c = mCount >> RECORDBITS;
+			if (c >= MAXRECORDCHUNKS) throw FSetupHelperAbort();
+			if (mRecords[c] == NULL) mRecords[c] = new FWallRecord[RECORDCHUNK];
+			FWallRecord &r = mRecords[c][mCount & (RECORDCHUNK - 1)];
+			r.wall = *wall;
+			r.list = list;
+			mCount++;
+		}
+	};
+
+	FWallHelper *mHelpers[WALLHELPER_MAX];
+	int mNumHelpers;			// threads started
+	int mHelperCount;			// helpers working in the current scene
+	bool mHelpersOn;			// the current scene uses helpers
+	char mPad5[64];
+	std::atomic<unsigned> mHelperScene;
+	std::atomic<bool> mHelperStop;
+	std::atomic<int> mHelpersActive;
+	char mPad6[64];
+	std::mutex mHelperMutex;
+	std::condition_variable mHelperWake;
+	int mHelpersSleeping;
+
+	static bool HelperCanMake(const FSetupJob &job)
+	{
+		return job.type == FSetupJob::Wall && !(((seg_t *)job.data)->sidedef->Flags & WALLF_POLYOBJ);
+	}
+
+	// A helper makes a wall job and keeps the walls.
+	void HelperMake(FWallHelper *h, const FSetupJob &job, FWallResult &r)
+	{
+		r.helper = (unsigned short)h->mIndex;
+		r.start = h->mCount;
+		try
+		{
+			in_area = (area_t)job.viewarea;
+			sector_t *front = job.front;
+			if (job.frontfake) front = gl_FakeFlat(job.front, &h->mContext.frontbuf, (area_t)job.frontarea, false);
+			sector_t *back;
+			switch (job.backtype)
+			{
+			default:
+			case FSetupJob::BackNone:	back = NULL; break;
+			case FSetupJob::BackFront:	back = front; break;
+			case FSetupJob::BackDirect:	back = job.back; break;
+			case FSetupJob::BackFake:	back = gl_FakeFlat(job.back, &h->mContext.backbuf, (area_t)job.backarea, true); break;
+			}
+			GLWall wall;
+			wall.sub = job.sub;
+			wall.Process((seg_t *)job.data, front, back);
+			r.count = h->mCount - r.start;
+			r.state.store(RESULT_KEPT, std::memory_order_release);
+		}
+		catch (...)
+		{
+			// FSetupHelperAbort, or an error the setup thread will get again
+			h->mCount = r.start;
+			r.state.store(RESULT_RETRY, std::memory_order_release);
+		}
+	}
+
+	// Takes the next jobs of the scene, in order, until the scene is done.
+	void HelperWork(FWallHelper *h)
+	{
+		h->mCount = 0;
+		for (int s = 0; s < mNumStreams; s++)
+		{
+			FStream &st = mStreams[s];
+			for (;;)
+			{
+				if (mHelperStop.load(std::memory_order_relaxed)) return;
+				unsigned i = st.mHelperCursor.load(std::memory_order_relaxed);
+				if (i >= st.mPublished.load(std::memory_order_acquire))
+				{
+					// everything was published before mFinished was set
+					if (st.mFinished.load(std::memory_order_acquire) && i >= st.mPublished.load(std::memory_order_acquire)) break;
+					SetupPause();
+					continue;
+				}
+				if (!st.mHelperCursor.compare_exchange_weak(i, i + 1, std::memory_order_relaxed)) continue;
+				const FSetupJob &job = st.Job(i);
+				if (!HelperCanMake(job)) continue;
+				FWallResult &r = st.Result(i);
+				unsigned expected = RESULT_FREE;
+				if (!r.state.compare_exchange_strong(expected, RESULT_BUSY, std::memory_order_acq_rel)) continue;	// the setup thread has it
+				HelperMake(h, job, r);
+			}
+		}
+	}
+
+	void HelperLoop(FWallHelper *h)
+	{
+		SetupThreadFPU(mMXCSR);
+		gl_insetuphelper = true;
+		gl_wallsink = h;
+
+		unsigned lastscene = 0;
+		for (;;)
+		{
+			// Wait for a new scene: spin for a short time, then sleep.
+			if (mHelperScene.load(std::memory_order_acquire) == lastscene)
+			{
+				auto start = std::chrono::steady_clock::now();
+				int spins = 0;
+				while (mHelperScene.load(std::memory_order_acquire) == lastscene)
+				{
+					SetupPause();
+					if (++spins == 256)
+					{
+						spins = 0;
+						if (std::chrono::steady_clock::now() - start > std::chrono::microseconds(SPINMICROSECONDS))
+						{
+							std::unique_lock<std::mutex> lock(mHelperMutex);
+							mHelpersSleeping++;
+							while (mHelperScene.load(std::memory_order_acquire) == lastscene) mHelperWake.wait(lock);
+							mHelpersSleeping--;
+							start = std::chrono::steady_clock::now();
+						}
+					}
+				}
+			}
+			lastscene = mHelperScene.load(std::memory_order_acquire);
+
+			// EndScene waits until no helper is in the scene anymore. A helper
+			// that comes too late sees mHelperStop.
+			mHelpersActive.fetch_add(1);
+			if (!mHelperStop.load() && mHelperScene.load() == lastscene && h->mIndex < mHelperCount)
+			{
+				HelperWork(h);
+			}
+			mHelpersActive.fetch_sub(1);
+		}
+	}
+
+	void StartHelpers(int n)
+	{
+		while (mNumHelpers < n)
+		{
+			FWallHelper *h = new FWallHelper(mNumHelpers);
+			mHelpers[mNumHelpers] = h;
+			try
+			{
+				h->mThread = new std::thread(&FSetupThread::HelperLoop, this, h);
+			}
+			catch (...)
+			{
+				mHelpers[mNumHelpers] = NULL;
+				delete h;
+				return;		// no more threads: fewer helpers
+			}
+			// Like the setup thread, it's never joined.
+			h->mThread->detach();
+			mNumHelpers++;
+		}
+	}
+
+	// Called by the setup thread when it comes to a wall job: true if a
+	// helper made it, and then the walls are put into the draw lists here.
+	bool TakeHelperWall(FWallResult &r)
+	{
+		unsigned s = r.state.load(std::memory_order_acquire);
+		if (s == RESULT_FREE && r.state.compare_exchange_strong(s, RESULT_BUSY, std::memory_order_acq_rel)) return false;
+		while (s == RESULT_BUSY)
+		{
+			SetupPause();
+			s = r.state.load(std::memory_order_acquire);
+		}
+		if (s != RESULT_KEPT) return false;
+		FWallHelper *h = mHelpers[r.helper];
+		for (unsigned i = 0; i < r.count; i++)
+		{
+			FWallRecord &rec = h->Record(r.start + i);
+			gl_drawinfo->drawlists[rec.list].AddWall(&rec.wall);
+		}
+		return true;
+	}
+
+	void BeginHelpers()
+	{
+		mHelpersOn = false;
+		int n = WallHelperCount();
+		if (n <= 0 || gl_seamless) return;	// seamless: the setup thread changes vertex heights while walls are made
+		StartHelpers(n);
+		if (mNumHelpers == 0) return;
+		mHelperCount = MIN(n, mNumHelpers);
+		for (int s = 0; s < mNumStreams; s++) mStreams[s].mHelperCursor.store(0, std::memory_order_relaxed);
+		mHelperStop.store(false);
+		mHelpersOn = true;
+		mHelperScene.fetch_add(1, std::memory_order_acq_rel);
+		std::lock_guard<std::mutex> lock(mHelperMutex);
+		if (mHelpersSleeping > 0) mHelperWake.notify_all();
+	}
+
+	// All jobs are done: the helpers must leave the scene before its jobs
+	// and results can be used again.
+	void EndHelpers()
+	{
+		if (!mHelpersOn) return;
+		mHelperStop.store(true);
+		int spins = 0;
+		while (mHelpersActive.load() != 0)
+		{
+			SetupPause();
+			if (++spins > 4096) std::this_thread::yield();
+		}
+		mHelpersOn = false;
+	}
+
 
 	// Each wall, the things of each sector, the flats of each sector, the
 	// particles of each subsector and each sector stack portal of each
@@ -493,9 +814,10 @@ class FSetupThread
 		}
 	}
 
-	void Run(const FSetupJob &job, FContext &ctx)
+	void Run(const FSetupJob &job, FContext &ctx, FStream &st, unsigned index)
 	{
 		if (mDedupe && !Claim(job)) return;
+		if (mHelpersOn && HelperCanMake(job) && TakeHelperWall(st.Result(index))) return;
 
 		in_area = (area_t)job.viewarea;
 
@@ -557,7 +879,12 @@ class FSetupThread
 				unsigned count = st.mPublished.load(std::memory_order_acquire);
 				if (done < count)
 				{
-					do Run(st.Job(done++), ctx); while (done < count);
+					do
+					{
+						Run(st.Job(done), ctx, st, done);
+						done++;
+					}
+					while (done < count);
 				}
 				else if (st.mFinished.load(std::memory_order_acquire))
 				{
@@ -627,7 +954,17 @@ class FSetupThread
 			mStreams[s].mUnpublished = 0;
 			mStreams[s].mPublished.store(0);
 			mStreams[s].mFinished.store(true);
+			mStreams[s].mHelperCursor.store(0);
+			memset(mStreams[s].mResults, 0, sizeof(mStreams[s].mResults));
 		}
+		memset(mHelpers, 0, sizeof(mHelpers));
+		mNumHelpers = 0;
+		mHelperCount = 0;
+		mHelpersOn = false;
+		mHelperScene.store(0);
+		mHelperStop.store(true);
+		mHelpersActive.store(0);
+		mHelpersSleeping = 0;
 		mNumStreams = 0;
 		mDedupe = false;
 		mStamp = 0;
@@ -662,6 +999,9 @@ public:
 		FSetupJob *&chunk = st.mChunks[i >> CHUNKBITS];
 		if (chunk == NULL) chunk = new FSetupJob[CHUNKSIZE];
 		FSetupJob &job = chunk[i & (CHUNKSIZE - 1)];
+		FWallResult *&results = st.mResults[i >> CHUNKBITS];
+		if (results == NULL) results = new FWallResult[CHUNKSIZE];
+		results[i & (CHUNKSIZE - 1)].state.store(RESULT_FREE, std::memory_order_relaxed);
 		job.type = (BYTE)type;
 		job.sub = sub;
 		job.front = realsector;
@@ -740,6 +1080,7 @@ public:
 			st.mPublished.store(0, std::memory_order_relaxed);
 			st.mFinished.store(false, std::memory_order_relaxed);
 		}
+		BeginHelpers();
 		mWorkerDone.store(false, std::memory_order_relaxed);
 		mError = nullptr;
 		mOwner.store(OwnerNone, std::memory_order_release);
@@ -766,6 +1107,7 @@ public:
 				catch (...)
 				{
 					in_area = savedarea;
+					EndHelpers();
 					mOwner.store(OwnerClosed, std::memory_order_release);
 					throw;
 				}
@@ -781,6 +1123,7 @@ public:
 				if (++spins > 4096) std::this_thread::yield();
 			}
 		}
+		EndHelpers();
 		mOwner.store(OwnerClosed, std::memory_order_release);
 		if (mError && !aborting)
 		{
