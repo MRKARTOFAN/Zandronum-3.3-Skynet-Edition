@@ -55,6 +55,7 @@
 #include "gl/scene/gl_portal.h"
 #include "gl/shaders/gl_shader.h"
 #include "gl/textures/gl_material.h"
+#include <float.h>
 
 
 //==========================================================================
@@ -85,12 +86,97 @@ struct FSubsectorSpriteLights
 {
 	unsigned frame;
 	unsigned start, count;
+	// With many lights, a grid over them: each cell lists the lights that
+	// can reach into it, in list order (see MakeSpriteLightGrid).
+	int gw, gh;				// 0: no grid
+	float x0, y0, cellsize;
+	unsigned cells;			// into SpriteLightCells: gw*gh+1 offsets into SpriteLightCellItems
 };
 
 static TArray<FSpriteLightEntry> SpriteLightEntries;	// per subsector, see FSubsectorSpriteLights
 static TArray<FSpriteLightEntry> SpriteLights;		// per light, see ADynamicLight::m_spriteLightIndex
 static TArray<FSubsectorSpriteLights> SpriteLightSubsectors;
+static TArray<unsigned> SpriteLightCells;
+static TArray<unsigned> SpriteLightCellItems;
 static unsigned SpriteLightEntriesFrame;
+
+enum
+{
+	SPRITELIGHT_GRIDMIN = 24,		// lights in a subsector before a grid is made
+	SPRITELIGHT_GRIDMAXCELLS = 64	// cells per side at most
+};
+
+// Light boxes are made this much bigger, so that rounding can't leave out a
+// light the distance check would let through.
+static const float SPRITELIGHT_MARGIN = 4.f;
+
+static inline float SpriteLightReach(float radius)
+{
+	return radius * 1.001f + 1.f;
+}
+
+static void MakeSpriteLightGrid(FSubsectorSpriteLights &sl)
+{
+	sl.gw = sl.gh = 0;
+	if (sl.count < SPRITELIGHT_GRIDMIN) return;
+	float x0 = FLT_MAX, y0 = FLT_MAX, x1 = -FLT_MAX, y1 = -FLT_MAX, maxreach = 0;
+	for (unsigned i = 0; i < sl.count; i++)
+	{
+		const FSpriteLightEntry &e = SpriteLightEntries[sl.start + i];
+		const float r = SpriteLightReach(e.radius) + SPRITELIGHT_MARGIN;
+		const float lx = FIXED2FLOAT(e.x), ly = FIXED2FLOAT(e.y);
+		x0 = MIN(x0, lx - r); x1 = MAX(x1, lx + r);
+		y0 = MIN(y0, ly - r); y1 = MAX(y1, ly + r);
+		maxreach = MAX(maxreach, r);
+	}
+	float cellsize = MAX(64.f, maxreach);
+	cellsize = MAX(cellsize, MAX(x1 - x0, y1 - y0) / SPRITELIGHT_GRIDMAXCELLS);
+	const int gw = MIN<int>(SPRITELIGHT_GRIDMAXCELLS, int((x1 - x0) / cellsize) + 1);
+	const int gh = MIN<int>(SPRITELIGHT_GRIDMAXCELLS, int((y1 - y0) / cellsize) + 1);
+
+	// Count, then fill: lights go in in list order, so each cell stays in it.
+	static TArray<unsigned> pos;
+	pos.Resize(gw * gh);
+	memset(&pos[0], 0, gw * gh * sizeof(unsigned));
+	for (int pass = 0; pass < 2; pass++)
+	{
+		for (unsigned i = 0; i < sl.count; i++)
+		{
+			const FSpriteLightEntry &e = SpriteLightEntries[sl.start + i];
+			const float r = SpriteLightReach(e.radius) + SPRITELIGHT_MARGIN;
+			const float lx = FIXED2FLOAT(e.x), ly = FIXED2FLOAT(e.y);
+			const int cx0 = clamp<int>(int((lx - r - x0) / cellsize), 0, gw - 1), cx1 = clamp<int>(int((lx + r - x0) / cellsize), 0, gw - 1);
+			const int cy0 = clamp<int>(int((ly - r - y0) / cellsize), 0, gh - 1), cy1 = clamp<int>(int((ly + r - y0) / cellsize), 0, gh - 1);
+			for (int cy = cy0; cy <= cy1; cy++)
+			{
+				for (int cx = cx0; cx <= cx1; cx++)
+				{
+					if (pass == 0) pos[cy * gw + cx]++;
+					else SpriteLightCellItems[pos[cy * gw + cx]++] = i;
+				}
+			}
+		}
+		if (pass == 0)
+		{
+			sl.cells = SpriteLightCells.Reserve(gw * gh + 1);
+			unsigned *cells = &SpriteLightCells[sl.cells];
+			unsigned total = SpriteLightCellItems.Size();
+			for (int c = 0; c < gw * gh; c++)
+			{
+				cells[c] = total;
+				total += pos[c];
+				pos[c] = cells[c];
+			}
+			cells[gw * gh] = total;
+			SpriteLightCellItems.Resize(total);
+		}
+	}
+	sl.gw = gw;
+	sl.gh = gh;
+	sl.x0 = x0;
+	sl.y0 = y0;
+	sl.cellsize = cellsize;
+}
 unsigned gl_spritelightframe = 1;	// FGLRenderer::RenderViewpoint counts it up
 
 static const FSubsectorSpriteLights &GetSubsectorSpriteLights(subsector_t *subsec, float lights_size)
@@ -104,6 +190,8 @@ static const FSubsectorSpriteLights &GetSubsectorSpriteLights(subsector_t *subse
 	{
 		SpriteLightEntries.Clear();
 		SpriteLights.Clear();
+		SpriteLightCells.Clear();
+		SpriteLightCellItems.Clear();
 		SpriteLightEntriesFrame = gl_spritelightframe;
 	}
 	FSubsectorSpriteLights &sl = SpriteLightSubsectors[subsec - subsectors];
@@ -150,6 +238,7 @@ static const FSubsectorSpriteLights &GetSubsectorSpriteLights(subsector_t *subse
 			}
 		}
 		sl.count = SpriteLightEntries.Size() - sl.start;
+		MakeSpriteLightGrid(sl);
 	}
 	return sl;
 }
@@ -175,16 +264,38 @@ bool gl_GetSpriteLight(AActor *self, fixed_t x, fixed_t y, fixed_t z, subsector_
 	if (line == NULL)
 	{
 		const FSubsectorSpriteLights &sl = GetSubsectorSpriteLights(subsec, gl_lights_size);
-		const FSpriteLightEntry *e = sl.count > 0 ? &SpriteLightEntries[sl.start] : NULL;
 		bool changed = false;
 		out[0] = out[1] = out[2] = 0;
-		for (unsigned i = 0; i < sl.count; i++, e++)
+		// The lights to look at: all, or with a grid those that reach into the
+		// sprite's cell. Either way in list order, so the sums come out the same.
+		const unsigned *items = NULL;
+		unsigned count = sl.count;
+		if (sl.gw > 0)
 		{
+			const int cx = int((FIXED2FLOAT(x) - sl.x0) / sl.cellsize);
+			const int cy = int((FIXED2FLOAT(y) - sl.y0) / sl.cellsize);
+			const float fx = FIXED2FLOAT(x) - sl.x0, fy = FIXED2FLOAT(y) - sl.y0;
+			if (fx < 0 || fy < 0 || cx >= sl.gw || cy >= sl.gh)
+			{
+				count = 0;	// outside every light's box
+			}
+			else
+			{
+				const unsigned *cells = &SpriteLightCells[sl.cells];
+				const unsigned c = cy * sl.gw + cx;
+				count = cells[c + 1] - cells[c];
+				items = count > 0 ? &SpriteLightCellItems[cells[c]] : NULL;
+			}
+		}
+		const FSpriteLightEntry *first = sl.count > 0 ? &SpriteLightEntries[sl.start] : NULL;
+		for (unsigned i = 0; i < count; i++)
+		{
+			const FSpriteLightEntry *e = items != NULL ? first + items[i] : first + i;
 			if (e->target != NULL && e->target == self) continue;
 			const float dx = FIXED2FLOAT(x - e->x), dy = FIXED2FLOAT(y - e->y), dz = FIXED2FLOAT(z - e->z);
 			// Far out of reach on one axis: the distance below can't be smaller
 			// than the radius (with room to spare for rounding).
-			const float reach = e->radius * 1.001f + 1.f;
+			const float reach = SpriteLightReach(e->radius);
 			if (fabsf(dx) > reach || fabsf(dy) > reach || fabsf(dz) > reach) continue;
 			float dist = FVector3(dx, dy, dz).Length();
 			float radius = e->radius;
