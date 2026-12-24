@@ -52,6 +52,7 @@
 #include "gl/scene/gl_clipper.h"
 #include "gl/scene/gl_portal.h"
 #include "gl/scene/gl_spritecache.h"
+#include "gl/scene/gl_levelcache.h"
 #include "gl/scene/gl_wall.h"
 #include "gl/textures/gl_material.h"
 #include "gl/utility/gl_clock.h"
@@ -344,7 +345,23 @@ enum
 };
 
 thread_local bool gl_insetuphelper;	// this thread is a helper thread
+thread_local bool gl_madeshared;	// see FLevelCache
 thread_local bool gl_setupretry;
+
+static void MakeWall(subsector_t *sub, seg_t *seg, sector_t *front, sector_t *back, bool cacheable)
+{
+	GLWall wall;
+	wall.sub = sub;
+	const bool recording = gl_LevelCache.BeginWall(cacheable ? seg : NULL);
+	wall.Process(seg, front, back);
+	if (recording && !gl_setupretry) gl_LevelCache.EndWall();
+}
+
+// [Karto] Only if the wall is made with the real sectors.
+static inline bool CanCacheWall(const seg_t *seg, const sector_t *front, const sector_t *back)
+{
+	return !(seg->sidedef->Flags & WALLF_POLYOBJ) && front == seg->frontsector && (back == NULL || back == seg->backsector);
+}
 
 static int WalkCores();
 static int WalkThreadCount();
@@ -390,6 +407,7 @@ struct FSetupJob
 	sector_t *front;
 	sector_t *back;
 	void *data;			// seg_t or FPortal
+	int side;			// [Karto] for the level cache, -1 if it can't be in there
 };
 
 static inline void SetupPause()
@@ -560,6 +578,8 @@ class FSetupThread
 	{
 		GLWall wall;
 		int list;
+		int piece;			// [Karto] in the level cache, instead of the wall
+		bool lights;
 	};
 
 	struct FSpriteRecord
@@ -689,6 +709,15 @@ class FSetupThread
 			FWallRecord &r = mWalls.Add();
 			r.wall = *wall;
 			r.list = list;
+			r.piece = -1;
+		}
+
+		virtual void AddPiece(int piece, bool lights, int list)
+		{
+			FWallRecord &r = mWalls.Add();
+			r.list = list;
+			r.piece = piece;
+			r.lights = lights;
 		}
 
 		virtual void AddSprite(GLSprite *sprite, int list)
@@ -721,7 +750,10 @@ class FSetupThread
 	static bool HelperCanDo(const FSetupJob &job)
 	{
 		if (job.type == FSetupJob::Sprites) return job.frontfake || !gl_SpriteCache.HasSector(job.sub->sector);
-		return job.type == FSetupJob::Wall && !(((seg_t *)job.data)->sidedef->Flags & WALLF_POLYOBJ);
+		if (job.type != FSetupJob::Wall) return false;
+		seg_t *seg = (seg_t *)job.data;
+		if (job.side >= 0) return !gl_LevelCache.HasWall(seg, job.side);
+		return !(seg->sidedef->Flags & WALLF_POLYOBJ);
 	}
 
 	// The front sector of a job, made with the given buffers
@@ -750,9 +782,7 @@ class FSetupThread
 			case FSetupJob::BackDirect:	back = job.back; break;
 			case FSetupJob::BackFake:	back = gl_FakeFlat(job.back, &h->mContext.backbuf, (area_t)job.backarea, true); break;
 			}
-			GLWall wall;
-			wall.sub = job.sub;
-			wall.Process((seg_t *)job.data, front, back);
+			MakeWall(job.sub, (seg_t *)job.data, front, back, job.side >= 0);
 			if (gl_setupretry) h->mWalls.mCount = r.start;
 			r.count = h->mWalls.mCount - r.start;
 			r.state.store(gl_setupretry ? RESULT_RETRY : RESULT_KEPT, std::memory_order_release);
@@ -964,7 +994,8 @@ class FSetupThread
 		for (unsigned i = 0; i < count; i++)
 		{
 			FWallRecord &rec = h->mWalls.Get(start + i);
-			gl_drawinfo->drawlists[rec.list].AddWall(&rec.wall);
+			if (rec.piece < 0) gl_drawinfo->drawlists[rec.list].AddWall(&rec.wall);
+			else gl_drawinfo->drawlists[rec.list].drawitems.Push(GLDrawItem(rec.lights ? GLDIT_LITPIECE : GLDIT_PIECE, rec.piece));
 		}
 	}
 
@@ -1117,14 +1148,14 @@ class FSetupThread
 			case FSetupJob::BackDirect:	back = job.back; break;
 			case FSetupJob::BackFake:	back = gl_FakeFlat(job.back, &ctx.backbuf, (area_t)job.backarea, true); break;
 			}
-			GLWall wall;
-			wall.sub = job.sub;
-			wall.Process((seg_t *)job.data, front, back);
+			seg_t *seg = (seg_t *)job.data;
+			if (job.side >= 0 && gl_LevelCache.AddWall(seg, job.side)) break;
+			MakeWall(job.sub, seg, front, back, job.side >= 0);
 			break;
 		}
 
 		case FSetupJob::Flats:
-			GLRenderer->ProcessSector(front);
+			if (!gl_LevelCache.AddFlats(front)) GLRenderer->ProcessSector(front);
 			break;
 
 		case FSetupJob::Sprites:
@@ -1162,6 +1193,11 @@ class FSetupThread
 				{
 					do
 					{
+						if (done + 8 < count)
+						{
+							const FSetupJob &next = st.Job(done + 8);
+							if (next.type == FSetupJob::Wall && next.side >= 0) gl_LevelCache.Prefetch(next.side);
+						}
 						Run(st.Job(done), ctx, st, done);
 						done++;
 					}
@@ -1583,13 +1619,13 @@ static void AddLine (FWalker &w, seg_t *seg)
 					job.backtype = backsector == seg->backsector ? FSetupJob::BackDirect : FSetupJob::BackFake;
 					job.backarea = (BYTE)in_area;
 				}
+				job.side = CanCacheWall(seg, w.sector, backsector) ? FLevelCache::SideIndex(seg) : -1;
 				SetupThread->Publish(w.stream);
 			}
 			else
 			{
-				GLWall wall;
-				wall.sub = w.sub;
-				wall.Process(seg, w.sector, backsector);
+				const bool cacheable = CanCacheWall(seg, w.sector, backsector);
+				if (!cacheable || !gl_LevelCache.AddWall(seg, FLevelCache::SideIndex(seg))) MakeWall(w.sub, seg, w.sector, backsector, cacheable);
 			}
 			if (w.parallel) w.lines++;
 			else rendered_lines++;
@@ -1916,7 +1952,7 @@ static void DoSubsector(FWalker &w, subsector_t * sub)
 					}
 					else
 					{
-						GLRenderer->ProcessSector(fakesector);
+						if (!gl_LevelCache.AddFlats(fakesector)) GLRenderer->ProcessSector(fakesector);
 					}
 					WALKUNCLOCK(w, SetupFlat);
 				}

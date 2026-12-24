@@ -133,6 +133,7 @@ struct FBatchStaticSlot
 	int lastchange;						// frame when the key last changed
 	unsigned int generation;			// 0 is never valid
 	bool stored;
+	bool locked;						// [Karto] in the level cache, so only that one's main view can replace it
 };
 
 // Walls have no slot array of their own like the sector planes. They are found
@@ -148,6 +149,7 @@ struct FBatchWallSlot
 	int lastchange;
 	int lastframe;					// frame when it was last used
 	unsigned int piece;				// part of the key, see EndStaticPrimitive
+	bool locked;
 };
 
 struct FBatchStaticUpload
@@ -273,6 +275,7 @@ class FRenderBatch
 	TArray<FBatchWallSlot> mWallSlots;
 	unsigned int mWallSlotsUsed, mWallSlotsWanted;
 	bool mStaticMarked;
+	FBatchWallSlot *mLastWallSlot;
 	unsigned int mMarkVertex, mMarkIndex, mMarkFlushCount, mMarkGeneration;
 
 	FBatchVertex mCurrent;			// the current vertex attributes
@@ -309,7 +312,6 @@ class FRenderBatch
 	void SetArrayPointers();
 	void PrepareStatic();
 	void QueueStatic(const FBatchStaticSlot &slot) { QueueStaticRange(slot.ifirst, slot.icount); }
-	void QueueStaticRange(unsigned int ifirst, unsigned int icount);
 	bool AllocateStatic(unsigned int vcount, unsigned int icount, unsigned int &vfirst, unsigned int &ifirst);
 	void StoreStatic(unsigned int vfirst, unsigned int ifirst, bool indices);
 	FBatchWallSlot *FindWallSlot(unsigned int id, unsigned int piece);
@@ -364,8 +366,13 @@ public:
 	// caller has to draw it some other way. Only for opaque geometry, because static
 	// primitives are drawn after the other primitives with the same render state.
 	enum { STATIC_NONE, STATIC_DRAWN, STATIC_RECORD };
-	int BeginStaticGroup(const FBatchKey &key, FBatchStaticSlot &slot);
-	void EndStaticGroup();
+	// [Karto] With queue = false the caller draws the parts it needs with QueueStaticRange.
+	int BeginStaticGroup(const FBatchKey &key, FBatchStaticSlot &slot, bool queue = true, bool owner = false);
+	bool EndStaticGroup(bool queue = true);
+	void QueueStaticRange(unsigned int ifirst, unsigned int icount);
+	unsigned int StaticGeneration() const { return mStaticGeneration; }
+	// [Karto] Makes sure that this many vertices can be added without drawing the batch. False if that's too many.
+	bool ReserveBatch(unsigned int vertices);
 	// For a new level: vertices is the number that all floors and ceilings have together.
 	// walls is the number of segs.
 	void ResetStatic(unsigned int vertices, unsigned int walls = 0);
@@ -376,7 +383,10 @@ public:
 	// be the same for the same wall every frame and must not be 0.
 	void MarkStaticPrimitive();
 	void PrefetchStatic(unsigned int id) const;
-	void EndStaticPrimitive(unsigned int id);
+	void EndStaticPrimitive(unsigned int id, bool owner);
+	void ForgetStaticWall() { mLastWallSlot = NULL; }
+	bool HasStaticWall() const { return mLastWallSlot != NULL; }
+	bool LockStaticWall(unsigned int &ifirst, unsigned int &icount);
 
 	// Vertex attributes
 	void Color(float r, float g, float b, float a = 1.f);

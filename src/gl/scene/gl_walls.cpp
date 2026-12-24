@@ -61,6 +61,7 @@
 #include "gl/utility/gl_geometric.h"
 #include "gl/utility/gl_templates.h"
 #include "gl/shaders/gl_shader.h"
+#include "gl/scene/gl_levelcache.h"
 
 
 //==========================================================================
@@ -101,6 +102,14 @@ thread_local FSetupSink *gl_setupsink;
 
 static inline void AddToDrawList(GLWall *wall, int list)
 {
+	const int piece = gl_LevelCache.WallMade(wall, list);
+	if (piece >= 0)
+	{
+		const bool lights = wall->seg->sidedef->lighthead[0] != NULL || wall->seg->sidedef->lighthead[1] != NULL;
+		if (gl_setupsink != NULL) gl_setupsink->AddPiece(piece, lights, list);
+		else gl_drawinfo->drawlists[list].drawitems.Push(GLDrawItem(lights ? GLDIT_LITPIECE : GLDIT_PIECE, piece));
+		return;
+	}
 	if (gl_setupsink != NULL) gl_setupsink->Add(wall, list);
 	else gl_drawinfo->drawlists[list].AddWall(wall);
 }

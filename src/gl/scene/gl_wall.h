@@ -154,6 +154,10 @@ public:
 	subsector_t * sub;		// For polyobjects
 	FLightNode * dlightlist[2];	// for the light passes, set when the wall is put into a light list
 
+	short cachenumber;		// [Karto] -1 if it can't go into the level cache
+	BYTE cachelist;
+
+	GLWall() : cachenumber(-1) {}
 	void PrefetchSlot() const;
 private:
 
@@ -277,8 +281,13 @@ public:
 
 	int dynlightindex;
 
+	bool cacheable, put;
+	BYTE cachelist;
+
+	GLFlat() : cacheable(false) {}
 	bool SetupSubsectorLights(bool lightsapplied, subsector_t * sub);
 	void DrawSubsector(subsector_t * sub, const FPlaneTextureMatrix *matrix = NULL, const FBatchKey *flatkey = NULL, int slotkind = 0);
+	bool DrawStaticSector(int pass, const FPlaneTextureMatrix *matrix, const FBatchKey &flatkey, int slotkind);
 	bool DrawWholeSector(int pass, bool istrans, const FPlaneTextureMatrix *matrix, const FBatchKey *flatkey);
 	void DrawSubsectorLights(subsector_t * sub, int pass);
 	void DrawSubsectors(int pass, bool istrans, const FPlaneTextureMatrix *matrix = NULL);
@@ -398,6 +407,7 @@ void gl_GetLightForThing(AActor * thing, float upper, float lower, float & r, fl
 struct FSetupSink
 {
 	virtual void Add(GLWall *wall, int list) = 0;
+	virtual void AddPiece(int piece, bool lights, int list) = 0;
 	virtual void AddSprite(GLSprite *sprite, int list) = 0;
 	virtual int NextSpriteIndex() = 0;
 };

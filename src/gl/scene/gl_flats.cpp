@@ -60,6 +60,7 @@
 #include "gl/dynlights/gl_lightbuffer.h"
 #include "gl/scene/gl_drawinfo.h"
 #include "gl/shaders/gl_shader.h"
+#include "gl/scene/gl_levelcache.h"
 #include "gl/textures/gl_material.h"
 #include "gl/utility/gl_clock.h"
 #include "gl/utility/gl_convert.h"
@@ -452,31 +453,6 @@ bool GLFlat::DrawWholeSector(int pass, bool istrans, const FPlaneTextureMatrix *
 	}
 	const unsigned int slotindex = (sector->sectornum * 2 + (ceiling ? 1 : 0)) * FLAT_SLOT_VARIANTS + FlatSlotVariant(pass);
 
-	// Opaque planes come from the static buffer if they didn't change.
-	if (!istrans)
-	{
-		if (SectorStaticSlots.Size() != SectorCacheSlots.Size())
-		{
-			SectorStaticSlots.Resize(SectorCacheSlots.Size());
-			memset(&SectorStaticSlots[0], 0, SectorStaticSlots.Size() * sizeof(FBatchStaticSlot));
-		}
-		const int result = gl_Batch.BeginStaticGroup(*flatkey, SectorStaticSlots[slotindex]);
-		if (result == FRenderBatch::STATIC_DRAWN)
-		{
-			flatprimitives++;
-			return true;
-		}
-		if (result == FRenderBatch::STATIC_RECORD)
-		{
-			for (int i=0; i<sector->subsectorcount; i++)
-			{
-				DrawSubsector(sector->subsectors[i], matrix);
-			}
-			gl_Batch.EndStaticGroup();
-			return true;
-		}
-	}
-
 	FBatchCacheSlot &slot = SectorCacheSlots[slotindex];
 	if (gl_Batch.BeginCachedGroup(*flatkey, slot))
 	{
@@ -506,6 +482,98 @@ static bool SectorHasLights(sector_t *sector)
 		if (sub->lighthead[0] != NULL || sub->lighthead[1] != NULL) return true;
 	}
 	return false;
+}
+
+//==========================================================================
+//
+// [Karto] Opaque planes come from the static buffer if they didn't change. It
+// has all subsectors of the sector one after the other, so the visible ones
+// only need the right part of the indices.
+//
+//==========================================================================
+
+struct FSectorPart
+{
+	int subsector;
+	unsigned int count;
+};
+static TArray<FSectorPart> SectorParts;
+static TArray<unsigned int> SectorPartStart, SectorVertices;
+static unsigned int SectorPartsGeneration;
+
+static void MakeSectorParts()
+{
+	SectorPartsGeneration = gl_Batch.StaticGeneration();
+	SectorParts.Clear();
+	SectorPartStart.Resize(numsectors);
+	SectorVertices.Resize(numsectors);
+	for (int i = 0; i < numsectors; i++)
+	{
+		SectorPartStart[i] = SectorParts.Size();
+		SectorVertices[i] = 0;
+		for (int j = 0; j < sectors[i].subsectorcount; j++)
+		{
+			const subsector_t *sub = sectors[i].subsectors[j];
+			const FSectorPart part = { int(sub - subsectors), sub->numlines > 2 ? (sub->numlines - 2) * 3 : 0 };
+			SectorParts.Push(part);
+			SectorVertices[i] += sub->numlines;
+		}
+	}
+	SectorStaticSlots.Resize(numsectors * 2 * FLAT_SLOT_VARIANTS);
+	memset(&SectorStaticSlots[0], 0, SectorStaticSlots.Size() * sizeof(FBatchStaticSlot));
+}
+
+void gl_DrawStaticParts(int sectornum, int renderflags, unsigned int first, bool lights)
+{
+	const BYTE *ssflags = &gl_drawinfo->ss_renderflags[0];
+	const FSectorPart *part = &SectorParts[SectorPartStart[sectornum]], *end = part + sectors[sectornum].subsectorcount;
+	unsigned int pos = first, start = pos;
+	for (; part < end; part++)
+	{
+		const subsector_t *sub = &subsectors[part->subsector];
+		if (!(ssflags[part->subsector] & renderflags) || (lights && (sub->lighthead[0] != NULL || sub->lighthead[1] != NULL)))
+		{
+			if (pos > start) gl_Batch.QueueStaticRange(start, pos - start);
+			start = pos + part->count;
+		}
+		pos += part->count;
+	}
+	if (pos > start) gl_Batch.QueueStaticRange(start, pos - start);
+	flatprimitives++;
+}
+
+bool GLFlat::DrawStaticSector(int pass, const FPlaneTextureMatrix *matrix, const FBatchKey &flatkey, int slotkind)
+{
+	if (SectorPartsGeneration != gl_Batch.StaticGeneration() || SectorStaticSlots.Size() != (unsigned)numsectors * 2 * FLAT_SLOT_VARIANTS) MakeSectorParts();
+
+	const int sectornum = sector->sectornum;
+	if (sector->subsectorcount == 0 || !gl_Batch.ReserveBatch(SectorVertices[sectornum])) return false;
+	FBatchStaticSlot &slot = SectorStaticSlots[(sectornum * 2 + (ceiling ? 1 : 0)) * FLAT_SLOT_VARIANTS + FlatSlotVariant(pass)];
+	const int result = gl_Batch.BeginStaticGroup(flatkey, slot, false, cacheable);
+	if (result == FRenderBatch::STATIC_NONE) return false;
+	if (result == FRenderBatch::STATIC_RECORD)
+	{
+		for (int i = 0; i < sector->subsectorcount; i++) DrawSubsector(sector->subsectors[i], matrix);
+		if (!gl_Batch.EndStaticGroup(false)) return false;
+	}
+
+	const bool lights = pass == GLPASS_ALL && SectorHasLights(sector);
+	gl_DrawStaticParts(sectornum, renderflags, slot.ifirst, lights);
+	if (cacheable && (pass == GLPASS_ALL || pass == GLPASS_PLAIN))
+	{
+		slot.locked = true;
+		gl_LevelCache.StoreFlat(this, slot.ifirst);
+	}
+
+	const BYTE *ssflags = &gl_drawinfo->ss_renderflags[0];
+	for (int i = 0; lights && i < sector->subsectorcount; i++)
+	{
+		subsector_t *sub = sector->subsectors[i];
+		if (!(ssflags[sub - subsectors] & renderflags) || (sub->lighthead[0] == NULL && sub->lighthead[1] == NULL)) continue;
+		SetupSubsectorLights(false, sub);
+		DrawSubsector(sub, matrix, &flatkey, slotkind);
+	}
+	return true;
 }
 
 void GLFlat::DrawSubsectors(int pass, bool istrans, const FPlaneTextureMatrix *matrix)
@@ -574,6 +642,10 @@ void GLFlat::DrawSubsectors(int pass, bool istrans, const FPlaneTextureMatrix *m
 				}
 				index += sub->numlines;
 			}
+		}
+		else if (!istrans && pkey != NULL && (pass != GLPASS_ALL || lightbuffer) && !(renderflags & SSRF_RENDER3DPLANES) && DrawStaticSector(pass, matrix, flatkey, ownslot))
+		{
+			// done
 		}
 		else if ((pass != GLPASS_ALL || (lightbuffer && !SectorHasLights(sector))) &&
 			DrawWholeSector(pass == GLPASS_ALL ? GLPASS_PLAIN : pass, istrans, matrix, pkey))
@@ -760,6 +832,7 @@ void GLFlat::Draw(int pass)
 inline void GLFlat::PutFlat(bool fog)
 {
 	int list;
+	put = true;
 
 	if (gl_fixedcolormap) 
 	{
@@ -768,6 +841,7 @@ inline void GLFlat::PutFlat(bool fog)
 	if (renderstyle!=STYLE_Translucent || alpha < 1.f - FLT_EPSILON || fog)
 	{
 		int list = (renderflags&SSRF_RENDER3DPLANES) ? GLDL_TRANSLUCENT : GLDL_TRANSLUCENTBORDER;
+		cacheable = false;
 		gl_drawinfo->drawlists[list].AddFlat (this);
 	}
 	else if (gltexture != NULL)
@@ -797,6 +871,8 @@ inline void GLFlat::PutFlat(bool fog)
 		list = list_indices[light][masked][foggy];
 		if (list == GLDL_LIGHT && gltexture->tex->gl_info.Brightmap && gl_BrightmapsActive()) list = GLDL_LIGHTBRIGHT;
 
+		if (list < GLDL_FIRSTNOLIGHT || list > GLDL_LASTNOLIGHT) cacheable = false;
+		cachelist = list;
 		gl_drawinfo->drawlists[list].AddFlat (this);
 	}
 }
@@ -895,6 +971,7 @@ void GLFlat::ProcessSector(sector_t * frontsector)
 	extsector_t::xfloor &x = sector->e->XFloor;
 	this->sub=NULL;
 
+	const bool recording = gl_LevelCache.BeginFlats(frontsector);
 	byte &srf = gl_drawinfo->sectorrenderflags[sector->sectornum];
 
 	//
@@ -945,7 +1022,10 @@ void GLFlat::ProcessSector(sector_t * frontsector)
 			Colormap.CopyLightColor(light->extra_colormap);
 		}
 		renderstyle = STYLE_Translucent;
+		cacheable = recording;
+		put = false;
 		if (alpha!=0.0f) Process(frontsector, false, false);
+		if (recording && !put) gl_LevelCache.EmptyFlat(sector, false);
 	}
 	
 	//
@@ -997,7 +1077,10 @@ void GLFlat::ProcessSector(sector_t * frontsector)
 			Colormap.CopyLightColor(light->extra_colormap);
 		}
 		renderstyle = STYLE_Translucent;
+		cacheable = recording;
+		put = false;
 		if (alpha!=0.0f) Process(frontsector, true, false);
+		if (recording && !put) gl_LevelCache.EmptyFlat(sector, true);
 	}
 
 	//
@@ -1009,6 +1092,7 @@ void GLFlat::ProcessSector(sector_t * frontsector)
 	//
 
 	stack=false;
+	cacheable = false;
 	if (x.ffloors.Size())
 	{
 		player_t * player=players[consoleplayer].camera->player;

@@ -9,6 +9,8 @@ enum GLDrawItemType
 	GLDIT_FLAT,
 	GLDIT_SPRITE,
 	GLDIT_POLY,
+	GLDIT_PIECE,
+	GLDIT_LITPIECE,
 };
 
 enum DrawListType
@@ -280,6 +282,7 @@ public:
 
 extern FDrawInfo * gl_drawinfo;
 
+void gl_DrawStaticParts(int sectornum, int renderflags, unsigned int first, bool lights);
 bool gl_SetPlaneTextureRotation(const GLSectorPlane * secplane, FMaterial * gltexture);
 void gl_SetRenderStyle(FRenderStyle style, bool drawopaque, bool allowcolorblending);
 

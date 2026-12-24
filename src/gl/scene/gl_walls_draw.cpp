@@ -61,6 +61,7 @@
 #include "gl/utility/gl_clock.h"
 #include "gl/utility/gl_templates.h"
 #include "gl/vulkan/vk_renderer.h"
+#include "gl/scene/gl_levelcache.h"
 
 EXTERN_CVAR(Bool, gl_seamless)
 
@@ -276,6 +277,7 @@ void GLWall::RenderWall(int textured, float * color2, ADynamicLight * light, con
 	const bool staticwall = StaticWallPass && light == NULL && seg->linedef != NULL && seg->sidedef != NULL && !(seg->sidedef->Flags & WALLF_POLYOBJ) &&
 		(type == RENDERWALL_TOP || type == RENDERWALL_BOTTOM || type == RENDERWALL_M1S ||
 		 type == RENDERWALL_M2S || type == RENDERWALL_M2SNF || type == RENDERWALL_FFBLOCK);
+	gl_Batch.ForgetStaticWall();
 	if (staticwall)
 	{
 		// Without glow this attribute isn't used, but it would still be whatever the
@@ -325,7 +327,7 @@ void GLWall::RenderWall(int textured, float * color2, ADynamicLight * light, con
 	{
 		// Same line side, type and pass is the same wall. Each line side makes one
 		// wall per scene (the walk's validcount), whichever of its segs it was found by.
-		gl_Batch.EndStaticPrimitive(StaticWallId(seg, type, textured));
+		gl_Batch.EndStaticPrimitive(StaticWallId(seg, type, textured), cachenumber >= 0);
 	}
 
 	vertexcount+=4;
@@ -557,6 +559,7 @@ void GLWall::Draw(int pass)
 		gl_RenderState.EnableGlow(!!(flags & GLWF_GLOW));
 		gltexture->Bind(Colormap.colormap, flags, 0);
 		RenderWall(3, NULL);
+		if (cachenumber >= 0) gl_LevelCache.StoreWall(this);
 		gl_RenderState.EnableGlow(false);
 		gl_RenderState.EnableLight(false);
 		if (pass == GLPASS_ALL) gl_Batch.LightIndex(-1.f);

@@ -51,6 +51,7 @@
 #include "gl/scene/gl_drawinfo.h"
 #include "gl/scene/gl_spritegroup.h"
 #include "gl/scene/gl_spritecache.h"
+#include "gl/scene/gl_levelcache.h"
 #include "gl/scene/gl_portal.h"
 #include "gl/dynlights/gl_lightbuffer.h"
 #include "gl/renderer/gl_lightdata.h"
@@ -381,6 +382,7 @@ void GLDrawList::SortSpriteIntoPlane(SortNode * head,SortNode * sort)
 	if (ss->z1>fh->z && ss->z2<fh->z)
 	{
 		// We have to split this sprite!
+		ss->cacheable=false;	// [Karto] It's only a part of the thing now.
 		GLSprite s=*ss;
 		AddSprite(&s);
 		ss1=&sprites[sprites.Size()-1];
@@ -535,6 +537,7 @@ void GLDrawList::SortSpriteIntoWall(SortNode * head,SortNode * sort)
 		float iy=(float)(ss->y1 + r * (ss->y2-ss->y1));
 		float iu=(float)(ss->ul + r * (ss->ur-ss->ul));
 
+		ss->cacheable=false;
 		GLSprite s=*ss;
 		AddSprite(&s);
 		ss1=&sprites[sprites.Size()-1];
@@ -790,6 +793,12 @@ SortNode * GLDrawList::DoSort(SortNode * head)
 //==========================================================================
 void GLDrawList::DoDraw(int pass, int i)
 {
+	if (drawitems[i].rendertype >= GLDIT_PIECE)
+	{
+		gl_LevelCache.Draw(drawitems[i].index, pass, drawitems[i].rendertype == GLDIT_LITPIECE);
+		return;
+	}
+	gl_LevelCache.ForgetClass();
 	switch(drawitems[i].rendertype)
 	{
 	case GLDIT_FLAT:
@@ -818,7 +827,7 @@ void GLDrawList::DoDraw(int pass, int i)
 			RenderSprite.Unclock();
 		}
 		break;
-	case GLDIT_POLY: break;
+	default: break;
 	}
 }
 
@@ -1012,6 +1021,11 @@ void GLDrawList::PrefetchItem(const GLDrawItem &item)
 		data = (const char *)&flats[item.index];
 		size = sizeof(GLFlat);
 	}
+	else if (item.rendertype >= GLDIT_PIECE)
+	{
+		data = (const char *)&gl_LevelCache.GetPiece(item.index);
+		size = sizeof(FLevelPiece);
+	}
 	else return;
 	for (size_t line = 0; line < size; line += 64) PREFETCH(data + line);
 }
@@ -1026,6 +1040,7 @@ void GLDrawList::Draw(int pass)
 	if (drawitems.Size()==0) return;
 
 	gl_Batch.Begin();
+	gl_LevelCache.ForgetClass();
 	for(unsigned i=0;i<drawitems.Size();i++)
 	{
 		if (i + 6 < drawitems.Size()) PrefetchItem(drawitems[i + 6]);
@@ -1040,6 +1055,15 @@ void GLDrawList::Draw(int pass)
 // Sorting the drawitems first by texture and then by light level.
 //
 //==========================================================================
+// [Karto] By number, because the address differs from one start to the next and
+// decides which one is seen if two surfaces are in the same place.
+static inline bool IsTextureBefore(const FMaterial *a, const FMaterial *b)
+{
+	if (a == NULL || b == NULL) return a == NULL && b != NULL;
+	const int ida = a->tex->id.GetIndex(), idb = b->tex->id.GetIndex();
+	return ida != idb ? ida < idb : a < b;
+}
+
 struct FDrawItemSortKey
 {
 	FMaterial * tex;
@@ -1049,7 +1073,7 @@ struct FDrawItemSortKey
 
 	bool operator< (const FDrawItemSortKey &other) const
 	{
-		if (tex != other.tex) return tex < other.tex;
+		if (tex != other.tex) return IsTextureBefore(tex, other.tex);
 		if (clampmode != other.clampmode) return clampmode < other.clampmode;
 		if (lightlevel != other.lightlevel) return lightlevel < other.lightlevel;
 		return index < other.index;		// keep the order of everything else
@@ -1098,7 +1122,7 @@ static bool SortDrawItemKeys(TArray<FDrawItemSortKey> &keys)
 		tmp[counts[k.clampmode * 256 + k.lightlevel]++] = k;
 	}
 
-	// Second pass: texture. Give each texture its rank in pointer order.
+	// Second pass: texture. Give each texture its rank.
 	unsigned int hashsize = 64;
 	while (hashsize < n * 2) hashsize <<= 1;
 	hashkeys.Resize(hashsize);
@@ -1123,7 +1147,7 @@ static bool SortDrawItemKeys(TArray<FDrawItemSortKey> &keys)
 			textures.Push(tex);
 		}
 	}
-	std::sort(&textures[0], &textures[0] + textures.Size());
+	std::sort(&textures[0], &textures[0] + textures.Size(), IsTextureBefore);
 	const unsigned int first = hasnull ? 1 : 0;	// NULL is always the lowest
 	for (unsigned int i = 0; i < textures.Size(); i++)
 	{
@@ -1200,6 +1224,16 @@ void GLDrawList::Sort()
 				key.tex = sprites[index].gltexture;
 				key.clampmode = 4;
 				key.lightlevel = sprites[index].lightlevel;
+				break;
+
+			case GLDIT_PIECE:
+			case GLDIT_LITPIECE:
+				{
+					const FLevelPiece &piece = gl_LevelCache.GetPiece(index);
+					key.tex = piece.texture;
+					key.clampmode = piece.clampmode;
+					key.lightlevel = piece.lightlevel;
+				}
 				break;
 			case GLDIT_POLY: break;
 			}

@@ -86,6 +86,7 @@ FRenderBatch::FRenderBatch()
 	mStaticStartVertex = mStaticStartIndex = mStaticFlushCount = mStaticCacheGeneration = 0;
 	mWallSlotsUsed = mWallSlotsWanted = 0;
 	mStaticMarked = false;
+	mLastWallSlot = NULL;
 	mMarkVertex = mMarkIndex = mMarkFlushCount = mMarkGeneration = 0;
 
 	memset(mMappedVertices, 0, sizeof(mMappedVertices));
@@ -558,6 +559,7 @@ void FRenderBatch::ResetStatic(unsigned int vertices, unsigned int walls)
 	mStaticWanted = MIN<unsigned int>(MAX<unsigned int>(vertices + walls * 6, 16384), STATIC_MAX_VERTICES);
 	mWallSlotsWanted = walls * 2;
 	mStaticMarked = false;
+	mLastWallSlot = NULL;
 	mStaticResetPending = true;
 	if (++mStaticGeneration == 0) mStaticGeneration = 1;
 	mStaticCapture = NULL;
@@ -613,7 +615,7 @@ void FRenderBatch::PrepareStatic()
 	}
 }
 
-int FRenderBatch::BeginStaticGroup(const FBatchKey &inkey, FBatchStaticSlot &slot)
+int FRenderBatch::BeginStaticGroup(const FBatchKey &inkey, FBatchStaticSlot &slot, bool queue, bool owner)
 {
 	mStaticCapture = NULL;
 	if (!mActive || !gl_staticflats || mVertexBuffer == 0 || mStaticWanted == 0) return STATIC_NONE;
@@ -639,8 +641,12 @@ int FRenderBatch::BeginStaticGroup(const FBatchKey &inkey, FBatchStaticSlot &slo
 	}
 	else if (slot.stored && slot.a == key.a && slot.b == key.b)
 	{
-		QueueStatic(slot);
+		if (queue) QueueStatic(slot);
 		return STATIC_DRAWN;
+	}
+	else if (slot.locked && !owner)
+	{
+		return STATIC_NONE;
 	}
 	else if (slot.seena != key.a || slot.seenb != key.b)
 	{
@@ -662,15 +668,22 @@ int FRenderBatch::BeginStaticGroup(const FBatchKey &inkey, FBatchStaticSlot &slo
 	return STATIC_RECORD;
 }
 
-void FRenderBatch::EndStaticGroup()
+bool FRenderBatch::ReserveBatch(unsigned int vertices)
+{
+	if (vertices >= MAX_BATCH_VERTICES || vertices * 3 >= MAX_BATCH_INDICES) return false;
+	if (mVertexCount + vertices >= MAX_BATCH_VERTICES || mIndexCount + vertices * 3 >= MAX_BATCH_INDICES) Flush();
+	return true;
+}
+
+bool FRenderBatch::EndStaticGroup(bool queue)
 {
 	FBatchStaticSlot *slot = mStaticCapture;
 	mStaticCapture = NULL;
-	if (slot == NULL) return;
+	if (slot == NULL) return false;
 
 	// If the batch was drawn in between, the primitives are already on the screen.
 	if (mFlushCount != mStaticFlushCount || mGeneration != mStaticCacheGeneration ||
-		mIndexCount <= mStaticStartIndex || mVertexCount <= mStaticStartVertex) return;
+		mIndexCount <= mStaticStartIndex || mVertexCount <= mStaticStartVertex) return false;
 
 	const unsigned int vcount = mVertexCount - mStaticStartVertex;
 	const unsigned int icount = mIndexCount - mStaticStartIndex;
@@ -678,7 +691,15 @@ void FRenderBatch::EndStaticGroup()
 	if (moved)
 	{
 		// If it's full, it stays in the streaming buffer.
-		if (!AllocateStatic(vcount, icount, slot->vfirst, slot->ifirst)) return;
+		if (!AllocateStatic(vcount, icount, slot->vfirst, slot->ifirst))
+		{
+			if (!queue)
+			{
+				mVertexCount = mStaticStartVertex;
+				mIndexCount = mStaticStartIndex;
+			}
+			return false;
+		}
 		slot->vcount = vcount;
 		slot->icount = icount;
 	}
@@ -691,7 +712,8 @@ void FRenderBatch::EndStaticGroup()
 	// Draw it from the static buffer, too.
 	mVertexCount = mStaticStartVertex;
 	mIndexCount = mStaticStartIndex;
-	QueueStatic(*slot);
+	if (queue) QueueStatic(*slot);
+	return true;
 }
 
 bool FRenderBatch::AllocateStatic(unsigned int vcount, unsigned int icount, unsigned int &vfirst, unsigned int &ifirst)
@@ -792,6 +814,7 @@ FBatchWallSlot *FRenderBatch::FindWallSlot(unsigned int id, unsigned int piece)
 void FRenderBatch::MarkStaticPrimitive()
 {
 	mStaticMarked = false;
+	mLastWallSlot = NULL;
 	if (!mActive || !gl_staticwalls || mVertexBuffer == 0 || mStaticWanted == 0 || mCurrent.lightindex >= 0) return;
 	if (mStaticResetPending) PrepareStatic();
 	if (mWallSlots.Size() == 0) return;
@@ -815,10 +838,20 @@ static inline unsigned long long RotL(unsigned long long v, int n)
 	return (v << n) | (v >> (64 - n));
 }
 
-void FRenderBatch::EndStaticPrimitive(unsigned int id)
+bool FRenderBatch::LockStaticWall(unsigned int &ifirst, unsigned int &icount)
+{
+	if (mLastWallSlot == NULL) return false;
+	mLastWallSlot->locked = true;
+	ifirst = mLastWallSlot->ifirst;
+	icount = mLastWallSlot->icount;
+	return true;
+}
+
+void FRenderBatch::EndStaticPrimitive(unsigned int id, bool owner)
 {
 	if (!mStaticMarked) return;
 	mStaticMarked = false;
+	mLastWallSlot = NULL;
 	if (mFlushCount != mMarkFlushCount || mGeneration != mMarkGeneration ||
 		mVertexCount <= mMarkVertex || mIndexCount <= mMarkIndex) return;
 	const unsigned int vcount = mVertexCount - mMarkVertex;
@@ -863,8 +896,10 @@ void FRenderBatch::EndStaticPrimitive(unsigned int id)
 		mVertexCount = mMarkVertex;
 		mIndexCount = mMarkIndex;
 		QueueStaticRange(slot->ifirst, icount);
+		mLastWallSlot = slot;
 		return;
 	}
+	if (slot->locked && !owner) return;
 
 	// Something that changes all the time stays in the streaming buffer.
 	if ((unsigned int)hash != slot->seen)
@@ -889,6 +924,7 @@ void FRenderBatch::EndStaticPrimitive(unsigned int id)
 	mVertexCount = mMarkVertex;
 	mIndexCount = mMarkIndex;
 	QueueStaticRange(slot->ifirst, icount);
+	mLastWallSlot = slot;
 }
 
 // Contiguous uploads become one.
