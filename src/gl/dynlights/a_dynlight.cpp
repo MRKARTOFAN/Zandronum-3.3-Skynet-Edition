@@ -51,6 +51,9 @@
 #include "gl/dynlights/gl_dynlight.h"
 #include "gl/utility/gl_convert.h"
 #include "gl/utility/gl_templates.h"
+#include "r_utility.h"
+#include "po_man.h"
+#include "m_alloc.h"
 
 EXTERN_CVAR (Float, gl_lights_size);
 EXTERN_CVAR (Bool, gl_lights_additive);
@@ -142,7 +145,7 @@ void ADynamicLight::Serialize(FArchive &arc)
 	if (arc.IsLoading())
 	{
 		m_relinkSlot = 0;
-		m_linkRecord = 0;
+		m_lightSlot = 0;
 		LinkLight();
 	}
 
@@ -431,119 +434,239 @@ size_t ADynamicLight::PointerSubstitution (DObject *old, DObject *notOld)
 	return ret;
 }
 
-//=============================================================================
+//==========================================================================
 //
-// These have been copied from the secnode code and modified for the light links
+// The light lists
 //
-// P_AddSecnode() searches the current list to see if this sector is
-// already there. If not, it adds a sector node at the head of the list of
-// sectors this object appears in. This is called when creating a list of
-// nodes that will get linked in later. Returns a pointer to the new node.
+// Each subsector and sidedef has two lists (blended and additive) of the
+// lights that may reach it. Each list is an array with the newest light last.
 //
-//=============================================================================
-static FreeList<FLightNode> freelist;
+// Lights that moved are handled all at once: first they're taken out of
+// their old lists, going through each list only once, however many of its
+// lights moved. Then they're added to the lists of the surfaces they touch
+// now. The lists come out in the same order as if the lights had been taken
+// out and put in one after the other.
+//
+//==========================================================================
+
+#if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 1)
+#include <xmmintrin.h>
+#define LIGHT_PREFETCH(p) _mm_prefetch((const char *)(p), _MM_HINT_T0)
+#else
+#define LIGHT_PREFETCH(p) (void)0
+#endif
+
+struct FLightList
+{
+	FLightNode *nodes;
+	unsigned count, size;
+	bool changed;				// in ChangedLists
+};
+
+struct FLightSlot
+{
+	unsigned *lists;			// the lists that the light is in
+	unsigned count, size;
+};
+
+static TArray<FLightList> LightLists;		// subsectors' lists, then sidedefs' lists
+static unsigned FirstSideList;
+static TArray<FLightSlot> LightSlots;
+static TArray<BYTE> SlotRemoved;			// per slot: take its light out of the changed lists
+static TArray<unsigned> RemovedSlots;		// where SlotRemoved is set
+static TArray<unsigned> DestroyedSlots;		// slots of destroyed lights, can be used again when they're out of the lists
+static TArray<unsigned> FreeSlots;
+static TArray<unsigned> ChangedLists;
 int gl_numadditivelightnodes;
 
-FLightNode * AddLightNode(FLightNode ** thread, void * linkto, ADynamicLight * light, FLightNode *& nextnode, bool additive, bool search = true)
+// What the search for touched surfaces needs from the map, in the order it is
+// read. It doesn't change during a level, except for polyobject lines.
+struct FLightSeg
 {
-	FLightNode * node;
+	fixed_t x, y, dx, dy;		// start, and from start to end
+	float fx, fy, fdx, fdy;
+	float lengthsq;
+	int line;					// -1: no wall
+	unsigned side;
+	int partnersub;				// -1: none
+	bool moves;					// has a polyobject's vertex: read the map's
+};
 
-	node = search ? nextnode : NULL;	// LinkLight starts with empty lists
-	while (node)
-    {
-		if (node->targ==linkto)   // Already have a node for this sector?
+struct FLightSubsector
+{
+	unsigned firstseg, numsegs;
+	unsigned visited;
+};
+
+static TArray<FLightSeg> LightSegs;
+static TArray<FLightSubsector> LightSubsectors;
+static TArray<unsigned> LightLineVisited;
+static unsigned LightVisitCount;
+
+// The level that all this is for
+static unsigned LightLevelGen;
+static subsector_t *LightLevelSubsectors;
+static seg_t *LightLevelSegs;
+static side_t *LightLevelSides;
+
+unsigned gl_NumLightSlots()
+{
+	return LightSlots.Size();
+}
+
+static void SetLightSegGeometry(FLightSeg &ls, const seg_t *seg)
+{
+	ls.x = seg->v1->x;
+	ls.y = seg->v1->y;
+	ls.dx = seg->v2->x - seg->v1->x;
+	ls.dy = seg->v2->y - seg->v1->y;
+	ls.fx = FIXED2FLOAT(ls.x);
+	ls.fy = FIXED2FLOAT(ls.y);
+	ls.fdx = FIXED2FLOAT(ls.dx);
+	ls.fdy = FIXED2FLOAT(ls.dy);
+	ls.lengthsq = ls.fdx * ls.fdx + ls.fdy * ls.fdy;
+}
+
+//==========================================================================
+//
+// Starts over if this is a new level. Its subsectors and sidedefs have no
+// lights yet, and those of the old one are gone.
+//
+//==========================================================================
+
+static void CheckLightLevel()
+{
+	if (LightLevelGen == PointInSubsectorGen && LightLevelSubsectors == subsectors &&
+		LightLevelSegs == segs && LightLevelSides == sides) return;
+	LightLevelGen = PointInSubsectorGen;
+	LightLevelSubsectors = subsectors;
+	LightLevelSegs = segs;
+	LightLevelSides = sides;
+
+	for (unsigned i = 0; i < LightLists.Size(); i++)
+	{
+		if (LightLists[i].nodes != NULL) M_Free(LightLists[i].nodes);
+	}
+	FirstSideList = 2 * numsubsectors;
+	LightLists.Resize(2 * (numsubsectors + numsides));
+	if (LightLists.Size() > 0) memset(&LightLists[0], 0, LightLists.Size() * sizeof(FLightList));
+	ChangedLists.Clear();
+	gl_numadditivelightnodes = 0;
+
+	for (unsigned i = 0; i < LightSlots.Size(); i++) LightSlots[i].count = 0;
+	for (unsigned i = 0; i < RemovedSlots.Size(); i++) SlotRemoved[RemovedSlots[i]] = false;
+	for (unsigned i = 0; i < DestroyedSlots.Size(); i++) FreeSlots.Push(DestroyedSlots[i]);
+	RemovedSlots.Clear();
+	DestroyedSlots.Clear();
+
+	TArray<BYTE> polyvertex;
+	polyvertex.Resize(numvertexes);
+	if (numvertexes > 0) memset(&polyvertex[0], 0, numvertexes);
+	for (int i = 0; polyobjs != NULL && i < po_NumPolyobjs; i++)
+	{
+		for (unsigned j = 0; j < polyobjs[i].Vertices.Size(); j++)
 		{
-			node->lightsource = light; // Yes. Setting m_thing says 'keep it'.
-			return(nextnode);
+			const size_t v = polyobjs[i].Vertices[j] - vertexes;
+			if (v < (size_t)numvertexes) polyvertex[(unsigned)v] = true;
 		}
-		node = node->nextTarget;
-    }
+	}
 
-	// Couldn't find an existing node for this sector. Add one at the head
-	// of the list.
-	
-	node = freelist.GetNew();
-	
-	node->targ = linkto;
-	node->lightsource = light; 
-	node->additive = additive;
-	if (additive) gl_numadditivelightnodes++;
-
-	node->prevTarget = &nextnode; 
-	node->nextTarget = nextnode;
-
-	if (nextnode) nextnode->prevTarget = &node->nextTarget;
-	
-	// Add new node at head of sector thread starting at s->touching_thinglist
-	
-	node->prevLight = thread;  	
-	node->nextLight = *thread; 
-	if (node->nextLight) node->nextLight->prevLight=&node->nextLight;
-	*thread = node;
-	return(node);
+	LightSegs.Resize(numsegs);
+	for (int i = 0; i < numsegs; i++)
+	{
+		const seg_t *seg = &segs[i];
+		FLightSeg &ls = LightSegs[i];
+		SetLightSegGeometry(ls, seg);
+		const bool wall = seg->sidedef != NULL && seg->linedef != NULL;
+		ls.line = wall ? int(seg->linedef - lines) : -1;
+		ls.side = wall ? unsigned(seg->sidedef - sides) : 0;
+		ls.partnersub = seg->PartnerSeg != NULL && seg->PartnerSeg->Subsector != NULL ? int(seg->PartnerSeg->Subsector - subsectors) : -1;
+		const size_t v1 = seg->v1 - vertexes, v2 = seg->v2 - vertexes;
+		ls.moves = v1 >= (size_t)numvertexes || v2 >= (size_t)numvertexes || polyvertex[(unsigned)v1] || polyvertex[(unsigned)v2];
+	}
+	LightSubsectors.Resize(numsubsectors);
+	for (int i = 0; i < numsubsectors; i++)
+	{
+		LightSubsectors[i].numsegs = subsectors[i].numlines;
+		LightSubsectors[i].firstseg = subsectors[i].numlines > 0 ? unsigned(subsectors[i].firstline - segs) : 0;
+		LightSubsectors[i].visited = 0;
+	}
+	LightLineVisited.Resize(numlines);
+	if (numlines > 0) memset(&LightLineVisited[0], 0, numlines * sizeof(unsigned));
+	LightVisitCount = 0;
 }
 
-
-//=============================================================================
-//
-// P_DelSecnode() deletes a sector node from the list of
-// sectors this object appears in. Returns a pointer to the next node
-// on the linked list, or NULL.
-//
-//=============================================================================
-
-static FLightNode * DeleteLightNode(FLightNode * node)
+static inline void MarkListChanged(unsigned l)
 {
-	FLightNode * tn;  // next node on thing thread
-	
-	if (node)
-    {
-		
-		*node->prevTarget = node->nextTarget;
-		if (node->nextTarget) node->nextTarget->prevTarget=node->prevTarget;
-
-		*node->prevLight = node->nextLight;
-		if (node->nextLight) node->nextLight->prevLight=node->prevLight;
-		
-		if (node->additive) gl_numadditivelightnodes--;
-
-		// Return this node to the freelist
-		tn=node->nextTarget;
-		freelist.Release(node);
-		return(tn);
-    }
-	return(NULL);
-}                             // phares 3/13/98
-
-
-
-//==========================================================================
-//
-// Gets the light's distance to a line
-//
-//==========================================================================
-
-float ADynamicLight::DistToSeg(seg_t *seg)
-{
-   float u, px, py;
-
-   float seg_dx = FIXED2FLOAT(seg->v2->x - seg->v1->x);
-   float seg_dy = FIXED2FLOAT(seg->v2->y - seg->v1->y);
-   float seg_length_sq = seg_dx * seg_dx + seg_dy * seg_dy;
-
-   u = (  FIXED2FLOAT(x - seg->v1->x) * seg_dx + FIXED2FLOAT(y - seg->v1->y) * seg_dy) / seg_length_sq;
-   if (u < 0.f) u = 0.f; // clamp the test point to the line segment
-   if (u > 1.f) u = 1.f;
-
-   px = FIXED2FLOAT(seg->v1->x) + (u * seg_dx);
-   py = FIXED2FLOAT(seg->v1->y) + (u * seg_dy);
-
-   px -= FIXED2FLOAT(x);
-   py -= FIXED2FLOAT(y);
-
-   return (px*px) + (py*py);
+	if (!LightLists[l].changed)
+	{
+		LightLists[l].changed = true;
+		ChangedLists.Push(l);
+	}
 }
 
+// The light will be taken out of its lists by RemoveMarkedLights.
+static void MarkLightRemoved(unsigned slot)
+{
+	FLightSlot &ls = LightSlots[slot];
+	if (ls.count == 0) return;
+	for (unsigned i = 0; i < ls.count; i++) MarkListChanged(ls.lists[i]);
+	ls.count = 0;
+	SlotRemoved[slot] = true;
+	RemovedSlots.Push(slot);
+}
+
+static void RemoveMarkedLights()
+{
+	if (RemovedSlots.Size() > 0)
+	{
+		const BYTE *removed = &SlotRemoved[0];
+		for (unsigned i = 0; i < ChangedLists.Size(); i++)
+		{
+			if (i + 8 < ChangedLists.Size()) LIGHT_PREFETCH(&LightLists[ChangedLists[i + 8]]);
+			if (i + 2 < ChangedLists.Size())
+			{
+				const FLightNode *next = LightLists[ChangedLists[i + 2]].nodes;
+				LIGHT_PREFETCH(next);
+				LIGHT_PREFETCH((const char *)next + 64);
+			}
+			const unsigned l = ChangedLists[i];
+			FLightList &list = LightLists[l];
+			FLightNode *nodes = list.nodes;
+			unsigned n = 0;
+			while (n < list.count && !removed[nodes[n].slot]) n++;
+			// Lights move down in the array. nextLight stays: it's the same for each place.
+			for (unsigned k = n; k < list.count; k++)
+			{
+				const unsigned slot = nodes[k].slot;
+				nodes[n].lightsource = nodes[k].lightsource;
+				nodes[n].slot = slot;
+				n += !removed[slot];
+			}
+			if (l & 1) gl_numadditivelightnodes -= list.count - n;
+			list.count = n;
+		}
+		for (unsigned i = 0; i < RemovedSlots.Size(); i++) SlotRemoved[RemovedSlots[i]] = false;
+		RemovedSlots.Clear();
+	}
+	for (unsigned i = 0; i < DestroyedSlots.Size(); i++) FreeSlots.Push(DestroyedSlots[i]);
+	DestroyedSlots.Clear();
+}
+
+// Shows the changed lists to the renderer.
+static void FinishChangedLists()
+{
+	for (unsigned i = 0; i < ChangedLists.Size(); i++)
+	{
+		const unsigned l = ChangedLists[i];
+		FLightList &list = LightLists[l];
+		FLightNode *head = list.count > 0 ? list.nodes + list.count - 1 : NULL;
+		if (l < FirstSideList) subsectors[l >> 1].lighthead[l & 1] = head;
+		else sides[(l - FirstSideList) >> 1].lighthead[l & 1] = head;
+		list.changed = false;
+	}
+	ChangedLists.Clear();
+}
 
 //==========================================================================
 //
@@ -552,129 +675,160 @@ float ADynamicLight::DistToSeg(seg_t *seg)
 //
 //==========================================================================
 
-void ADynamicLight::CollectWithinRadius(subsector_t *subSec, float radius)
+struct FLightCollector
 {
-	if (!subSec) return;
+	ADynamicLight *light;
+	unsigned slot;
+	fixed_t x, y;
+	float fx, fy;
+	float radiussq;
+	unsigned additive;
 
-	bool additive = (flags4&MF4_ADDITIVE) || gl_lights_additive;
-
-	subSec->validcount = ::validcount;
-
-	touching_subsectors = AddLightNode(&subSec->lighthead[additive], subSec, this, touching_subsectors, additive, false);
-	gl_LightLinkSubs.Push(int(subSec - subsectors));
-
-	for (unsigned int i = 0; i < subSec->numlines; i++)
+	void AddTo(unsigned l)
 	{
-		seg_t * seg = subSec->firstline + i;
-
-		if (seg->sidedef && seg->linedef && seg->linedef->validcount!=::validcount)
+		FLightList &list = LightLists[l];
+		if (list.count == list.size)
 		{
-			// light is in front of the seg
-			if (DMulScale32 (y-seg->v1->y, seg->v2->x-seg->v1->x, seg->v1->x-x, seg->v2->y-seg->v1->y) <=0)
-			{
-				seg->linedef->validcount=validcount;
-				touching_sides = AddLightNode(&seg->sidedef->lighthead[additive], 
-											  seg->sidedef, this, touching_sides, additive, false);
-			}
+			list.size = list.size > 0 ? list.size * 2 : 4;
+			list.nodes = (FLightNode *)M_Realloc(list.nodes, list.size * sizeof(FLightNode));
+			for (unsigned i = 0; i < list.size; i++) list.nodes[i].nextLight = i > 0 ? &list.nodes[i - 1] : NULL;
 		}
+		FLightNode &node = list.nodes[list.count++];
+		node.lightsource = light;
+		node.slot = slot;
+		gl_numadditivelightnodes += additive;
+		MarkListChanged(l);
 
-		seg_t *partner = seg->PartnerSeg;
-		if (partner)
+		FLightSlot &ls = LightSlots[slot];
+		if (ls.count == ls.size)
 		{
-			subsector_t *sub = partner->Subsector;
-			if (sub != NULL && sub->validcount!=::validcount)
+			ls.size = ls.size > 0 ? ls.size * 2 : 16;
+			ls.lists = (unsigned *)M_Realloc(ls.lists, ls.size * sizeof(unsigned));
+		}
+		ls.lists[ls.count++] = l;
+	}
+
+	// The light's squared distance to a line
+	float DistToSeg(const FLightSeg &seg) const
+	{
+		float u = (FIXED2FLOAT(x - seg.x) * seg.fdx + FIXED2FLOAT(y - seg.y) * seg.fdy) / seg.lengthsq;
+		if (u < 0.f) u = 0.f; // clamp the test point to the line segment
+		if (u > 1.f) u = 1.f;
+
+		float px = seg.fx + (u * seg.fdx);
+		float py = seg.fy + (u * seg.fdy);
+
+		px -= fx;
+		py -= fy;
+
+		return (px*px) + (py*py);
+	}
+
+	void Collect(unsigned s)
+	{
+		LightSubsectors[s].visited = LightVisitCount;
+		AddTo(2 * s + additive);
+
+		const unsigned first = LightSubsectors[s].firstseg, last = first + LightSubsectors[s].numsegs;
+		for (unsigned i = first; i < last; i++)
+		{
+			const FLightSeg *seg = &LightSegs[i];
+			FLightSeg moved;
+			if (seg->moves)
 			{
-				// check distance from x/y to seg and if within radius add opposing subsector (lather/rinse/repeat)
-				if (DistToSeg(seg) <= radius)
+				moved = *seg;
+				SetLightSegGeometry(moved, &segs[i]);
+				seg = &moved;
+			}
+
+			if (seg->line >= 0 && LightLineVisited[seg->line] != LightVisitCount)
+			{
+				// light is in front of the seg
+				if (DMulScale32 (y-seg->y, seg->dx, seg->x-x, seg->dy) <=0)
 				{
-					CollectWithinRadius(sub, radius);
+					LightLineVisited[seg->line] = LightVisitCount;
+					AddTo(FirstSideList + 2 * seg->side + additive);
 				}
 			}
+
+			if (seg->partnersub >= 0 && LightSubsectors[seg->partnersub].visited != LightVisitCount)
+			{
+				// check distance from x/y to seg and if within radius add opposing subsector (lather/rinse/repeat)
+				if (DistToSeg(*seg) <= radiussq) Collect(seg->partnersub);
+			}
 		}
 	}
-}
+};
 
 //==========================================================================
 //
-// Link the light into the world
+// Link lights into the world
 //
 //==========================================================================
 
-TArray<FLightLinkRecord> gl_LightLinkRecords;
-TArray<int> gl_LightLinkSubs;
-unsigned gl_LightLinkGeneration;
-static unsigned LiveLinkRecords, LiveLinkSubs;
-
-void ADynamicLight::KillLinkRecord()
+static void LinkLights(ADynamicLight **lights, unsigned count)
 {
-	if (m_linkRecord == 0) return;
-	FLightLinkRecord &rec = gl_LightLinkRecords[m_linkRecord - 1];
-	rec.light = NULL;
-	LiveLinkRecords--;
-	LiveLinkSubs -= rec.subCount;
-	m_linkRecord = 0;
-	gl_LightLinkGeneration++;
-}
-
-// Squeezes out the dead records, keeping the order.
-static void CompactLinkLog()
-{
-	if (gl_LightLinkRecords.Size() < 2 * LiveLinkRecords + 1024 && gl_LightLinkSubs.Size() < 2 * LiveLinkSubs + 16384) return;
-	unsigned nr = 0, ns = 0;
-	for (unsigned i = 0; i < gl_LightLinkRecords.Size(); i++)
+	CheckLightLevel();
+	for (unsigned i = 0; i < count; i++)
 	{
-		FLightLinkRecord rec = gl_LightLinkRecords[i];
-		if (rec.light == NULL) continue;
-		// Moving down only: what's moved over has been read already.
-		memmove(&gl_LightLinkSubs[ns], &gl_LightLinkSubs[rec.subStart], rec.subCount * sizeof(int));
-		rec.subStart = ns;
-		ns += rec.subCount;
-		gl_LightLinkRecords[nr] = rec;
-		rec.light->m_linkRecord = ++nr;
+		if (i + 12 < count) LIGHT_PREFETCH(&lights[i + 12]->m_lightSlot);
+		if (i + 6 < count && lights[i + 6]->m_lightSlot != 0) LIGHT_PREFETCH(LightSlots[lights[i + 6]->m_lightSlot - 1].lists);
+		ADynamicLight *light = lights[i];
+		if (light->m_lightSlot == 0)
+		{
+			unsigned slot;
+			if (!FreeSlots.Pop(slot))
+			{
+				FLightSlot ls = { NULL, 0, 0 };
+				slot = LightSlots.Push(ls);
+				SlotRemoved.Push(false);
+			}
+			light->m_lightSlot = slot + 1;
+		}
+		else MarkLightRemoved(light->m_lightSlot - 1);
 	}
-	gl_LightLinkRecords.Resize(nr);
-	gl_LightLinkSubs.Resize(ns);
-	gl_LightLinkGeneration++;
+	RemoveMarkedLights();
+	for (unsigned i = 0; i < count; i++)
+	{
+		ADynamicLight *light = lights[i];
+		light->m_linkedRadius = light->radius;
+		if (light->radius <= 0) continue;
+		subsector_t *subSec = R_PointInSubsector(light->x, light->y);
+		if (subSec == NULL) continue;
+
+		// passing in radius*radius allows us to do a distance check without any calls to sqrtf
+		const float fradius = FIXED2FLOAT(light->radius);
+		FLightCollector c;
+		c.light = light;
+		c.slot = light->m_lightSlot - 1;
+		c.x = light->x;
+		c.y = light->y;
+		c.fx = FIXED2FLOAT(light->x);
+		c.fy = FIXED2FLOAT(light->y);
+		c.radiussq = fradius * fradius;
+		c.additive = (light->flags4&MF4_ADDITIVE) || gl_lights_additive;
+		if (++LightVisitCount == 0)
+		{
+			for (unsigned k = 0; k < LightSubsectors.Size(); k++) LightSubsectors[k].visited = 0;
+			for (unsigned k = 0; k < LightLineVisited.Size(); k++) LightLineVisited[k] = 0;
+			LightVisitCount = 1;
+		}
+		c.Collect(unsigned(subSec - subsectors));
+	}
+	FinishChangedLists();
 }
 
 void ADynamicLight::LinkLight()
 {
-	KillLinkRecord();
-	// The old lists are dropped and made again. CollectWithinRadius visits
-	// every subsector and line once (validcount), so adding needs no search
-	// for nodes that are already there, which made relinking slow for lights
-	// that touch many surfaces.
-	m_linkedRadius = radius;
-	while (touching_sides) touching_sides = DeleteLightNode(touching_sides);
-	while (touching_subsectors) touching_subsectors = DeleteLightNode(touching_subsectors);
-
-	if (radius>0)
-	{
-		// passing in radius*radius allows us to do a distance check without any calls to sqrtf
-		::validcount++;
-		subsector_t * subSec = R_PointInSubsector(x, y);
-		if (subSec)
-		{
-			float fradius = FIXED2FLOAT(radius);
-			CompactLinkLog();
-			FLightLinkRecord rec;
-			rec.light = this;
-			rec.subStart = gl_LightLinkSubs.Size();
-			rec.additive = (flags4&MF4_ADDITIVE) || gl_lights_additive;	// as in CollectWithinRadius
-			CollectWithinRadius(subSec, fradius*fradius);
-			rec.subCount = gl_LightLinkSubs.Size() - rec.subStart;
-			m_linkRecord = gl_LightLinkRecords.Push(rec) + 1;
-			LiveLinkRecords++;
-			LiveLinkSubs += rec.subCount;
-			gl_LightLinkGeneration++;
-		}
-	}
+	ADynamicLight *self = this;
+	LinkLights(&self, 1);
 }
 
 
 //==========================================================================
 //
-// Deletes the link lists
+// Takes the light out of the lists. That's done before the next frame is
+// drawn, together with the lights that moved. Until then nothing reads them.
 //
 //==========================================================================
 void ADynamicLight::UnlinkLight ()
@@ -691,9 +845,12 @@ void ADynamicLight::UnlinkLight ()
 			}
 		}
 	}
-	while (touching_sides) touching_sides = DeleteLightNode(touching_sides);
-	while (touching_subsectors) touching_subsectors = DeleteLightNode(touching_subsectors);
-	KillLinkRecord();
+	if (m_lightSlot != 0)
+	{
+		MarkLightRemoved(m_lightSlot - 1);
+		DestroyedSlots.Push(m_lightSlot - 1);
+		m_lightSlot = 0;
+	}
 }
 
 //==========================================================================
@@ -725,14 +882,11 @@ void ADynamicLight::DequeueRelink()
 void gl_LinkQueuedLights()
 {
 	// With lights off, nothing reads the lists. They're updated when lights are turned on again.
-	if (!gl_lights) return;
-	for (unsigned i = 0; i < RelinkQueue.Size(); i++)
-	{
-		ADynamicLight *light = RelinkQueue[i];
-		light->m_relinkSlot = 0;
-		light->LinkLight();
-	}
-	RelinkQueue.Clear();
+	const unsigned count = gl_lights ? RelinkQueue.Size() : 0;
+	if (count == 0 && DestroyedSlots.Size() == 0) return;
+	for (unsigned i = 0; i < count; i++) RelinkQueue[i]->m_relinkSlot = 0;
+	LinkLights(count > 0 ? &RelinkQueue[0] : NULL, count);
+	if (count > 0) RelinkQueue.Clear();
 }
 
 void ADynamicLight::Destroy()
@@ -785,24 +939,16 @@ CCMD(listlights)
 		}
 
 
-		FLightNode * node;
-
-		node=dl->touching_sides;
-
-		while (node)
+		if (dl->m_lightSlot != 0)
 		{
-			walls++;
-			allwalls++;
-			node = node->nextTarget;
-		}
-
-		node=dl->touching_subsectors;
-
-		while (node)
-		{
-			allsectors++;
-			sectors++;
-			node = node->nextTarget;
+			const FLightSlot &ls = LightSlots[dl->m_lightSlot - 1];
+			for (unsigned k = 0; k < ls.count; k++)
+			{
+				if (ls.lists[k] < FirstSideList) sectors++;
+				else walls++;
+			}
+			allwalls += walls;
+			allsectors += sectors;
 		}
 
 		Printf("- %d walls, %d subsectors\n", walls, sectors);
@@ -813,6 +959,7 @@ CCMD(listlights)
 
 CCMD(listsublights)
 {
+	gl_LinkQueuedLights();
 	for(int i=0;i<numsubsectors;i++)
 	{
 		subsector_t *sub = &subsectors[i];

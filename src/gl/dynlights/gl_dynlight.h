@@ -13,23 +13,6 @@ EXTERN_CVAR(Bool, gl_attachedlights)
 
 class ADynamicLight;
 
-// A log of light links, in the order the lights were linked. Each link adds
-// a light at the head of the lists of the subsectors it touches, so the
-// lights in a subsector's list are in reverse log order. Going through the
-// log backwards therefore gives each subsector its lights in list order,
-// from compact arrays instead of scattered list nodes (see
-// gl_spritelight.cpp). Relinked and removed lights leave dead records
-// (light == NULL), which are squeezed out from time to time.
-struct FLightLinkRecord
-{
-	ADynamicLight *light;		// NULL: dead
-	unsigned subStart;			// into gl_LightLinkSubs
-	unsigned subCount;
-	bool additive;				// which of the two lists it went into
-};
-extern TArray<FLightLinkRecord> gl_LightLinkRecords;
-extern TArray<int> gl_LightLinkSubs;		// subsector numbers
-extern unsigned gl_LightLinkGeneration;		// counts up whenever the log changes
 
 class FArchive;
 
@@ -64,21 +47,17 @@ enum ELightType
 };
 
 
+// A light in the list of a subsector or sidedef. Each list is one array with
+// the newest light last; lighthead points to that one, and nextLight always
+// goes to the array element before it (see a_dynlight.cpp).
 struct FLightNode
 {
-	FLightNode ** prevTarget;
-	FLightNode * nextTarget;
-	FLightNode ** prevLight;
-	FLightNode * nextLight;
 	ADynamicLight * lightsource;
-	union
-	{
-		side_t * targLine;
-		subsector_t * targSubsector;
-		void * targ;
-	};
-	bool additive;	// linked into a lighthead[1] list
+	FLightNode * nextLight;
+	unsigned slot;		// number of the light, less than gl_NumLightSlots()
 };
+
+unsigned gl_NumLightSlots();
 
 // Number of light nodes in all lighthead[1] (additive) lists.
 extern int gl_numadditivelightnodes;
@@ -118,21 +97,12 @@ public:
 	bool IsSubtractive() { return !!(flags4&MF4_SUBTRACTIVE); }
 	bool IsAdditive() { return !!(flags4&MF4_ADDITIVE); }
 	FState *targetState;
-	FLightNode * touching_sides;
 	fixed_t m_linkedRadius;		// the radius that was used by the last LinkLight call
-	FLightNode * touching_subsectors;
 	unsigned m_relinkSlot;		// place in the relink queue + 1, 0 if not in it
-	unsigned m_linkRecord;		// place in gl_LightLinkRecords + 1, 0 if not in it
+	unsigned m_lightSlot;		// number of the light in the light lists + 1, 0 if it has none
 
 	void QueueRelink();
 	void DequeueRelink();
-
-private:
-	void KillLinkRecord();
-
-private:
-	float DistToSeg(seg_t *seg);
-	void CollectWithinRadius(subsector_t *subSec, float radius);
 
 protected:
 	fixed_t m_offX, m_offY, m_offZ;

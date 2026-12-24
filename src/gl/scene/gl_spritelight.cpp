@@ -95,66 +95,9 @@ struct FSubsectorSpriteLights
 
 static TArray<FSpriteLightEntry> SpriteLightEntries;	// per subsector, see FSubsectorSpriteLights
 static TArray<FSpriteLightEntry> SpriteLights;		// per light, see SpriteLightIndex
-static TArray<unsigned> SpriteLightIndex;			// per link record: into SpriteLights, NOTYET or NONE
+static TArray<unsigned> SpriteLightIndex;			// per light slot: into SpriteLights, NOTYET or NONE
 static const unsigned SPRITELIGHT_NOTYET = ~0u, SPRITELIGHT_NONE = ~1u;
 
-// Each subsector's link records, both lists, in list order (see FLightLinkRecord):
-// list j of subsector s is SubLightItems[SubLightStart[2*s+j]] up to SubLightStart[2*s+j+1].
-static TArray<unsigned> SubLightStart;
-static TArray<unsigned> SubLightItems;
-static unsigned SubLightGeneration;
-static subsector_t *SubLightSubsectors;
-static int SubLightNumSubsectors;
-
-static void MakeSubsectorLightLists()
-{
-	if (SubLightGeneration == gl_LightLinkGeneration && SubLightSubsectors == subsectors &&
-		SubLightNumSubsectors == numsubsectors && SubLightStart.Size() == 2 * (unsigned)numsubsectors + 1) return;
-	SubLightGeneration = gl_LightLinkGeneration;
-	SubLightSubsectors = subsectors;
-	SubLightNumSubsectors = numsubsectors;
-
-	const unsigned nlists = 2 * numsubsectors;
-	SubLightStart.Resize(nlists + 1);
-	unsigned *start = &SubLightStart[0];
-	memset(start, 0, (nlists + 1) * sizeof(unsigned));
-	const int *subs = gl_LightLinkSubs.Size() > 0 ? &gl_LightLinkSubs[0] : NULL;
-	const int nrec = gl_LightLinkRecords.Size();
-	// Count, then fill, going through the log backwards: newest links first.
-	for (int r = nrec - 1; r >= 0; r--)
-	{
-		const FLightLinkRecord &rec = gl_LightLinkRecords[r];
-		if (rec.light == NULL) continue;
-		for (unsigned k = 0; k < rec.subCount; k++)
-		{
-			const unsigned s = subs[rec.subStart + k];
-			if (s < (unsigned)numsubsectors) start[2 * s + rec.additive]++;
-		}
-	}
-	unsigned total = 0;
-	for (unsigned l = 0; l < nlists; l++)
-	{
-		const unsigned c = start[l];
-		start[l] = total;
-		total += c;
-	}
-	start[nlists] = total;
-	SubLightItems.Resize(total);
-	unsigned *items = total > 0 ? &SubLightItems[0] : NULL;
-	for (int r = nrec - 1; r >= 0; r--)
-	{
-		const FLightLinkRecord &rec = gl_LightLinkRecords[r];
-		if (rec.light == NULL) continue;
-		for (unsigned k = 0; k < rec.subCount; k++)
-		{
-			const unsigned s = subs[rec.subStart + k];
-			if (s < (unsigned)numsubsectors) items[start[2 * s + rec.additive]++] = r;
-		}
-	}
-	// The filling moved each start to the next list's: shift back.
-	for (unsigned l = nlists; l > 0; l--) start[l] = start[l - 1];
-	start[0] = 0;
-}
 static TArray<FSubsectorSpriteLights> SpriteLightSubsectors;
 static TArray<unsigned> SpriteLightCells;
 static TArray<unsigned> SpriteLightCellItems;
@@ -248,8 +191,7 @@ static const FSubsectorSpriteLights &GetSubsectorSpriteLights(subsector_t *subse
 	}
 	if (SpriteLightEntriesFrame != gl_spritelightframe)
 	{
-		MakeSubsectorLightLists();
-		SpriteLightIndex.Resize(gl_LightLinkRecords.Size());
+		SpriteLightIndex.Resize(gl_NumLightSlots());
 		if (SpriteLightIndex.Size() > 0) memset(&SpriteLightIndex[0], 0xff, SpriteLightIndex.Size() * sizeof(unsigned));	// SPRITELIGHT_NOTYET
 		SpriteLightEntries.Clear();
 		SpriteLights.Clear();
@@ -262,16 +204,15 @@ static const FSubsectorSpriteLights &GetSubsectorSpriteLights(subsector_t *subse
 	{
 		sl.frame = gl_spritelightframe;
 		sl.start = SpriteLightEntries.Size();
-		const unsigned s = unsigned(subsec - subsectors);
-		const unsigned lstart = SubLightStart[2 * s], lend = SubLightStart[2 * s + 2];	// both lists
-		for (unsigned it = lstart; it < lend; it++)
+		for (int j = 0; j < 2; j++)
 		{
+			for (const FLightNode *node = subsec->lighthead[j]; node != NULL; node = node->nextLight)
 			{
 				// Each light is worked out once per viewpoint, the subsectors copy it.
-				const unsigned r = SubLightItems[it];
+				const unsigned r = node->slot;
 				if (SpriteLightIndex[r] == SPRITELIGHT_NOTYET)
 				{
-					ADynamicLight *light = gl_LightLinkRecords[r].light;
+					ADynamicLight *light = node->lightsource;
 					if (light->flags2 & MF2_DORMANT)
 					{
 						SpriteLightIndex[r] = SPRITELIGHT_NONE;
