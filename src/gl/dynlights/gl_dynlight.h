@@ -12,6 +12,25 @@ void gl_LinkQueuedLights();
 EXTERN_CVAR(Bool, gl_attachedlights)
 
 class ADynamicLight;
+
+// A log of light links, in the order the lights were linked. Each link adds
+// a light at the head of the lists of the subsectors it touches, so the
+// lights in a subsector's list are in reverse log order. Going through the
+// log backwards therefore gives each subsector its lights in list order,
+// from compact arrays instead of scattered list nodes (see
+// gl_spritelight.cpp). Relinked and removed lights leave dead records
+// (light == NULL), which are squeezed out from time to time.
+struct FLightLinkRecord
+{
+	ADynamicLight *light;		// NULL: dead
+	unsigned subStart;			// into gl_LightLinkSubs
+	unsigned subCount;
+	bool additive;				// which of the two lists it went into
+};
+extern TArray<FLightLinkRecord> gl_LightLinkRecords;
+extern TArray<int> gl_LightLinkSubs;		// subsector numbers
+extern unsigned gl_LightLinkGeneration;		// counts up whenever the log changes
+
 class FArchive;
 
 
@@ -103,11 +122,13 @@ public:
 	fixed_t m_linkedRadius;		// the radius that was used by the last LinkLight call
 	FLightNode * touching_subsectors;
 	unsigned m_relinkSlot;		// place in the relink queue + 1, 0 if not in it
-	unsigned m_spriteLightFrame;	// sprite lighting: worked out for this viewpoint (see gl_spritelight.cpp)
-	unsigned m_spriteLightIndex;
+	unsigned m_linkRecord;		// place in gl_LightLinkRecords + 1, 0 if not in it
 
 	void QueueRelink();
 	void DequeueRelink();
+
+private:
+	void KillLinkRecord();
 
 private:
 	float DistToSeg(seg_t *seg);

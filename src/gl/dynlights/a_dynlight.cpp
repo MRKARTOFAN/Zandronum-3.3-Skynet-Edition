@@ -142,6 +142,7 @@ void ADynamicLight::Serialize(FArchive &arc)
 	if (arc.IsLoading())
 	{
 		m_relinkSlot = 0;
+		m_linkRecord = 0;
 		LinkLight();
 	}
 
@@ -560,6 +561,7 @@ void ADynamicLight::CollectWithinRadius(subsector_t *subSec, float radius)
 	subSec->validcount = ::validcount;
 
 	touching_subsectors = AddLightNode(&subSec->lighthead[additive], subSec, this, touching_subsectors, additive, false);
+	gl_LightLinkSubs.Push(int(subSec - subsectors));
 
 	for (unsigned int i = 0; i < subSec->numlines; i++)
 	{
@@ -598,8 +600,46 @@ void ADynamicLight::CollectWithinRadius(subsector_t *subSec, float radius)
 //
 //==========================================================================
 
+TArray<FLightLinkRecord> gl_LightLinkRecords;
+TArray<int> gl_LightLinkSubs;
+unsigned gl_LightLinkGeneration;
+static unsigned LiveLinkRecords, LiveLinkSubs;
+
+void ADynamicLight::KillLinkRecord()
+{
+	if (m_linkRecord == 0) return;
+	FLightLinkRecord &rec = gl_LightLinkRecords[m_linkRecord - 1];
+	rec.light = NULL;
+	LiveLinkRecords--;
+	LiveLinkSubs -= rec.subCount;
+	m_linkRecord = 0;
+	gl_LightLinkGeneration++;
+}
+
+// Squeezes out the dead records, keeping the order.
+static void CompactLinkLog()
+{
+	if (gl_LightLinkRecords.Size() < 2 * LiveLinkRecords + 1024 && gl_LightLinkSubs.Size() < 2 * LiveLinkSubs + 16384) return;
+	unsigned nr = 0, ns = 0;
+	for (unsigned i = 0; i < gl_LightLinkRecords.Size(); i++)
+	{
+		FLightLinkRecord rec = gl_LightLinkRecords[i];
+		if (rec.light == NULL) continue;
+		// Moving down only: what's moved over has been read already.
+		memmove(&gl_LightLinkSubs[ns], &gl_LightLinkSubs[rec.subStart], rec.subCount * sizeof(int));
+		rec.subStart = ns;
+		ns += rec.subCount;
+		gl_LightLinkRecords[nr] = rec;
+		rec.light->m_linkRecord = ++nr;
+	}
+	gl_LightLinkRecords.Resize(nr);
+	gl_LightLinkSubs.Resize(ns);
+	gl_LightLinkGeneration++;
+}
+
 void ADynamicLight::LinkLight()
 {
+	KillLinkRecord();
 	// The old lists are dropped and made again. CollectWithinRadius visits
 	// every subsector and line once (validcount), so adding needs no search
 	// for nodes that are already there, which made relinking slow for lights
@@ -616,7 +656,17 @@ void ADynamicLight::LinkLight()
 		if (subSec)
 		{
 			float fradius = FIXED2FLOAT(radius);
+			CompactLinkLog();
+			FLightLinkRecord rec;
+			rec.light = this;
+			rec.subStart = gl_LightLinkSubs.Size();
+			rec.additive = (flags4&MF4_ADDITIVE) || gl_lights_additive;	// as in CollectWithinRadius
 			CollectWithinRadius(subSec, fradius*fradius);
+			rec.subCount = gl_LightLinkSubs.Size() - rec.subStart;
+			m_linkRecord = gl_LightLinkRecords.Push(rec) + 1;
+			LiveLinkRecords++;
+			LiveLinkSubs += rec.subCount;
+			gl_LightLinkGeneration++;
 		}
 	}
 }
@@ -643,6 +693,7 @@ void ADynamicLight::UnlinkLight ()
 	}
 	while (touching_sides) touching_sides = DeleteLightNode(touching_sides);
 	while (touching_subsectors) touching_subsectors = DeleteLightNode(touching_subsectors);
+	KillLinkRecord();
 }
 
 //==========================================================================
