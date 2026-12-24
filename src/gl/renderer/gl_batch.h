@@ -3,6 +3,7 @@
 
 #include <string.h>
 #include "tarray.h"
+#include "gl/system/gl_interface.h"
 
 //==========================================================================
 //
@@ -291,6 +292,9 @@ class FRenderBatch
 		static_cast<FBatchAttributes &>(vertex) = mCurrent;
 	}
 
+	// Whether everything goes straight to OpenGL
+	bool IsDirect() const { return !mActive && !gl.vulkan; }
+
 	void ApplyBlendState();
 	void BindArrays();
 	void UnbindArrays();
@@ -300,6 +304,8 @@ class FRenderBatch
 	void Upload(unsigned int target, unsigned int offset, unsigned int size, const void *data);
 	void DoFlush();
 	void DoFlushStream();
+	void DrawIndices(int type, int count);
+	void DrawPrimitive();
 	void SetArrayPointers();
 	void PrepareStatic();
 	void QueueStatic(const FBatchStaticSlot &slot) { QueueStaticRange(slot.ifirst, slot.icount); }
@@ -375,7 +381,7 @@ public:
 	// Vertex attributes
 	void Color(float r, float g, float b, float a = 1.f);
 	void LightLevel(float light);
-	void FogParams(float factor, float dist, float density);	// only does something while batching
+	void FogParams(float factor, float dist, float density);	// only does something while batching or with Vulkan
 	void GlowDistance(float top, float bottom);
 
 	// For translucent sprites with premultiplied alpha (see GLSprite::Draw)
@@ -400,12 +406,12 @@ public:
 	{
 		mCurrent.u = u;
 		mCurrent.v = v;
-		if (!mActive) glTexCoord2f(u, v);
+		if (IsDirect()) glTexCoord2f(u, v);
 	}
 
 	void Vertex(float x, float z, float y = 0)
 	{
-		if (!mActive)
+		if (IsDirect())
 		{
 			glVertex3f(x, z, y);
 			return;

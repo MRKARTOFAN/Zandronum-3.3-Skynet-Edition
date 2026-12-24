@@ -46,6 +46,7 @@
 #include "gl/system/gl_interface.h"
 #include "gl/system/gl_cvars.h"
 #include "gl/renderer/gl_pipelinestate.h"
+#include "gl/vulkan/vk_renderer.h"
 
 #ifdef _WIN32 // [BB] Detect some kinds of glBegin hooking.
 char myGlBeginCharArray[4] = {0,0,0,0};
@@ -356,6 +357,21 @@ void gl_LoadExtensions()
 	glActiveTexture = (PFNGLACTIVETEXTUREPROC)myGetProcAddress("glActiveTextureARB");
 	glMultiTexCoord2f = (PFNGLMULTITEXCOORD2FPROC) myGetProcAddress("glMultiTexCoord2fARB");
 	glMultiTexCoord2fv = (PFNGLMULTITEXCOORD2FVPROC) myGetProcAddress("glMultiTexCoord2fvARB");
+}
+
+//==========================================================================
+//
+// What the renderer can use with Vulkan. The device was already created with the window.
+//
+//==========================================================================
+
+void gl_InitVulkan()
+{
+	gl.flags = RFL_NPOT_TEXTURE|RFL_OCCLUSION_QUERY|RFL_TEXTUREBUFFER|RFL_GL_20|RFL_GL_21|RFL_GL_30;
+	gl.shadermodel = 4;
+	gl.maxuniforms = 4096;
+	gl.vendorstring = const_cast<char *>("Vulkan");
+	gl.max_texturesize = vk->MaxTextureSize();
 }
 
 //==========================================================================

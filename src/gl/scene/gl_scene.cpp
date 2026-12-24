@@ -826,7 +826,7 @@ void FGLRenderer::EndDrawScene(sector_t * viewsector)
 	}
 
 	gl_State.Disable(GL_STENCIL_TEST);
-	glDisable(GL_POLYGON_SMOOTH);
+	if (!gl.vulkan) glDisable(GL_POLYGON_SMOOTH);
 
 	gl_RenderState.EnableFog(false);
 	framebuffer->Begin2D(false);
@@ -1026,6 +1026,7 @@ void FGLRenderer::RenderView (player_t* player)
 #ifdef _WIN32 // [BB] Detect some kinds of glBegin hooking.
 	// [BB] Continuously make this check, otherwise a hack could bypass the check by activating
 	// and deactivating itself at the right time interval.
+	if (!gl.vulkan)
 	{
 		if ( strncmp(reinterpret_cast<char *>(glBegin), myGlBeginCharArray, 4) )
 		{
@@ -1131,7 +1132,7 @@ void FGLRenderer::WriteSavePic (player_t *player, FILE *file, int width, int hei
 	bounds.top=0;
 	bounds.width=width;
 	bounds.height=height;
-	glFlush();
+	gl_State.Flush();
 	SetFixedColormap(player);
 
 	// Check if there's some lights. If not some code can be skipped.
@@ -1148,10 +1149,10 @@ void FGLRenderer::WriteSavePic (player_t *player, FILE *file, int width, int hei
 	gl_State.Disable(GL_STENCIL_TEST);
 	screen->Begin2D(false);
 	DrawBlend(viewsector);
-	glFlush();
+	gl_State.Flush();
 
 	byte * scr = (byte *)M_Malloc(width * height * 3);
-	glReadPixels(0,0,width, height,GL_RGB,GL_UNSIGNED_BYTE,scr);
+	gl_State.ReadPixels(0, 0, width, height, scr);
 	M_CreatePNG (file, scr + ((height-1) * width * 3), NULL, SS_RGB, width, height, -width*3);
 	M_Free(scr);
 
@@ -1344,7 +1345,7 @@ void FGLInterface::RenderTextureView (FCanvasTexture *tex, AActor *Viewpoint, in
 
 	if (!usefb)
 	{
-		glFlush();
+		gl_State.Flush();
 	}
 	else
 	{
@@ -1361,7 +1362,7 @@ void FGLInterface::RenderTextureView (FCanvasTexture *tex, AActor *Viewpoint, in
 			usefb = false;
 			gl_usefb = false;
 			GLRenderer->EndOffscreen();
-			glFlush();
+			gl_State.Flush();
 		}
 #endif
 	}
@@ -1375,9 +1376,9 @@ void FGLInterface::RenderTextureView (FCanvasTexture *tex, AActor *Viewpoint, in
 
 	if (!usefb)
 	{
-		glFlush();
+		gl_State.Flush();
 		gltex->Bind(CM_DEFAULT, 0, 0);
-		glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, bounds.width, bounds.height);
+		gl_State.CopyScreen(bounds.width, bounds.height);
 	}
 	else
 	{
@@ -1385,7 +1386,7 @@ void FGLInterface::RenderTextureView (FCanvasTexture *tex, AActor *Viewpoint, in
 	}
 
 	gltex->Bind(CM_DEFAULT, 0, 0);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, TexFilter[gl_texture_filter].magfilter);
+	gl_State.TexParameter(GL_TEXTURE_MIN_FILTER, TexFilter[gl_texture_filter].magfilter);
 	tex->SetUpdated();
 }
 

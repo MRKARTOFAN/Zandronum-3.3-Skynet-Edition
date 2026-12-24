@@ -60,6 +60,7 @@
 #include "gl/textures/gl_material.h"
 #include "gl/utility/gl_clock.h"
 #include "gl/utility/gl_templates.h"
+#include "gl/vulkan/vk_renderer.h"
 
 EXTERN_CVAR(Bool, gl_seamless)
 
@@ -411,7 +412,12 @@ void GLWall::RenderMirrorSurface()
 	// For the sphere map effect we need a normal of the mirror surface,
 	Vector v(glseg.y2-glseg.y1, 0 ,-glseg.x2+glseg.x1);
 	v.Normalize();
-	glNormal3fv(&v[0]);
+	if (gl.vulkan)
+	{
+		for (int i = 0; i < 3; i++) vk->mParams.texgennormal[i] = v[i];
+		vk->mParams.texgennormal[3] = 1.f;
+	}
+	else glNormal3fv(&v[0]);
 
 	// Use sphere mapping for this
 	gl_RenderState.SetEffect(EFF_SPHEREMAP);
@@ -430,6 +436,7 @@ void GLWall::RenderMirrorSurface()
 	RenderWall(0,NULL);
 
 	gl_RenderState.SetEffect(EFF_NONE);
+	if (gl.vulkan) vk->mParams.texgennormal[3] = 0;
 
 	// Restore the defaults for the translucent pass
 	gl_RenderState.BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);

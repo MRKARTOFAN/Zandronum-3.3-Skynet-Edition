@@ -1894,6 +1894,7 @@ OptionMenu VideoModeMenu
 	Option "Aspect ratio",			"menu_screenratios", "Ratios"
 	// [BB]
 	Option "Renderer",			"vid_renderer", "Renderers"
+	Option "Use Vulkan (after a restart)", "vid_vulkan", "YesNo"
 	Option "Force aspect ratio",	"vid_aspect", "ForceRatios"
 	Option "Enable 5:4 aspect ratio","vid_tft", "YesNo"
 	StaticText " "

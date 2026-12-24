@@ -56,6 +56,7 @@
 #include "gl/system/gl_cvars.h"
 #include "gl/shaders/gl_shader.h"
 #include "gl/textures/gl_material.h"
+#include "gl/vulkan/vk_renderer.h"
 
 #include "gl/data/gl_data.h"
 // these will only have an effect on SM3 cards.
@@ -81,8 +82,41 @@ static bool gl_shadersharebright = true;
 static bool gl_shaderpremultiply = true;
 static const char *gl_lightbufferheader = "";
 
+static FString ReadShader(const char *lumpname)
+{
+	const int lump = Wads.CheckNumForFullName(lumpname);
+	if (lump == -1) I_Error("Unable to load '%s'", lumpname);
+	FMemLump data = Wads.ReadLump(lump);
+	return data.GetString().GetChars();
+}
+
+// If a mod replaces main.fp with one for an older engine it can't be used with Vulkan, so this takes the original one.
+static FString ReadMainShader(const char *lumpname)
+{
+	if (gl_shaderlightbuffer && gl_shaderpremultiply) return ReadShader(lumpname);
+	for (int i = 0; i < Wads.GetNumWads(); i++)
+	{
+		const int lump = Wads.CheckNumForFullName(lumpname, i);
+		if (lump < 0) continue;
+		FMemLump data = Wads.ReadLump(lump);
+		return data.GetString().GetChars();
+	}
+	return ReadShader(lumpname);
+}
+
 bool FShader::Load(const char * name, const char * vert_prog_lump, const char * frag_prog_lump, const char * proc_prog_lump, const char * defines)
 {
+	if (gl.vulkan)
+	{
+		// There are hundreds of them and few get used, so they are compiled when they are.
+		mName = name;
+		mFragProg = frag_prog_lump;
+		mProcProg = proc_prog_lump;
+		mDefines = defines;
+		mVkShader = VK_NOTCOMPILED;
+		return true;
+	}
+
 	static char buffer[10000];
 	FString error;
 
@@ -216,6 +250,7 @@ bool FShader::Load(const char * name, const char * vert_prog_lump, const char * 
 
 FShader::~FShader()
 {
+	if (gl.vulkan) return;
 	glDeleteProgram(hShader);
 	glDeleteShader(hVertProg);
 	glDeleteShader(hFragProg);
@@ -230,6 +265,20 @@ FShader::~FShader()
 
 bool FShader::Bind(float Speed)
 {
+	if (gl.vulkan)
+	{
+		if (mVkShader == VK_NOTCOMPILED)
+		{
+			FString source = ReadMainShader(mFragProg);
+			source << "\n";
+			if (mProcProg.IsNotEmpty()) source << ReadShader(mProcProg);
+			mVkShader = vk->CompileShader(mName, mDefines, source);
+		}
+		if (mVkShader < 0) return false;
+		GLRenderer->mShaderManager->SetActiveShader(this);
+		if (Speed > 0.f) vk->mParams.timer = gl_frameMS*Speed/1000.f;
+		return true;
+	}
 	GLRenderer->mShaderManager->SetActiveShader(this);
 	if (timer_index >=0 && Speed > 0.f) glUniform1f(timer_index, gl_frameMS*Speed/1000.f);
 	return true;
@@ -330,7 +379,7 @@ FShaderContainer::FShaderContainer(const char *ShaderName, const char *ShaderPat
 				FString str;
 				if ((i&4) != 0)
 				{
-					const bool lightbuffer = !!(gl.flags & RFL_TEXTUREBUFFER) && gl_shaderlightbuffer;
+					const bool lightbuffer = gl.vulkan || (!!(gl.flags & RFL_TEXTUREBUFFER) && gl_shaderlightbuffer);
 					if (gl.shadermodel != 4 || (!lightbuffer && gl.maxuniforms < 1024))
 					{
 						shader[i] = NULL;
@@ -368,7 +417,7 @@ FShaderContainer::FShaderContainer(const char *ShaderName, const char *ShaderPat
 
 	// Translucent sprites with premultiplied alpha. These never glow and never have shader lights.
 	memset(shader_pm, 0, sizeof(shader_pm));
-	if (gl.shadermodel == 4 && gl_shaderpremultiply)
+	if (gl.shadermodel == 4 && (gl_shaderpremultiply || gl.vulkan))
 	{
 		for (int i = 0; i < 4; i++)
 		{
@@ -435,7 +484,7 @@ FShader *FShaderContainer::Bind(int cm, bool glowing, float Speed, bool lights, 
 	{
 		if (shader_fl)
 		{
-			shader_fl->Bind(Speed);
+			if (!shader_fl->Bind(Speed)) return NULL;
 		}
 		return shader_fl;
 	}
@@ -447,10 +496,16 @@ FShader *FShaderContainer::Bind(int cm, bool glowing, float Speed, bool lights, 
 		if( sh )
 		{
 			FSpecialColormap *map = &SpecialColormaps[cm - CM_FIRSTSPECIALCOLORMAP];
-			sh->Bind(Speed);
+			if (!sh->Bind(Speed)) return NULL;
 			float m[3]= {map->ColorizeEnd[0] - map->ColorizeStart[0], 
 				map->ColorizeEnd[1] - map->ColorizeStart[1], map->ColorizeEnd[2] - map->ColorizeStart[2]};
 
+			if (gl.vulkan)
+			{
+				memcpy(vk->mParams.colormapstart, map->ColorizeStart, sizeof(m));
+				memcpy(vk->mParams.colormaprange, m, sizeof(m));
+				return sh;
+			}
 			glUniform3fv(sh->colormapstart_index, 1, map->ColorizeStart);
 			glUniform3fv(sh->colormaprange_index, 1, m);
 		}
@@ -463,10 +518,12 @@ FShader *FShaderContainer::Bind(int cm, bool glowing, float Speed, bool lights, 
 		// [BB] If there was a problem when loading the shader, sh is NULL here.
 		if( sh )
 		{
-			sh->Bind(Speed);
+			if (!sh->Bind(Speed)) return NULL;
 			if (desat)
 			{
-				glUniform1f(sh->desaturation_index, 1.f-float(cm-CM_DESAT0)/(CM_DESAT31-CM_DESAT0));
+				const float factor = 1.f-float(cm-CM_DESAT0)/(CM_DESAT31-CM_DESAT0);
+				if (gl.vulkan) vk->mParams.desaturation = factor;
+				else glUniform1f(sh->desaturation_index, factor);
 			}
 		}
 	}
@@ -583,7 +640,12 @@ void FShaderManager::CheckShaderSources()
 	gl_shadersharebright = gl_shaderpremultiply && ShaderLumpHas("shaders/glsl/main.fp", "NOBRIGHT") && ShaderLumpHas("shaders/glsl/func_brightmap.fp", "NOBRIGHT");
 	if (!gl_shaderlightbuffer || !gl_shaderpremultiply)
 	{
-		Printf("A mod replaces the main shaders: %s\n", !gl_shaderlightbuffer ? "no light buffer and no premultiplied sprites" : "no premultiplied sprites");
+		Printf("A mod replaces the main shaders: %s\n", gl.vulkan ? "not used with Vulkan" : !gl_shaderlightbuffer ? "no light buffer and no premultiplied sprites" : "no premultiplied sprites");
+	}
+	if (gl.vulkan)
+	{
+		gl_lightbufferheader = "";
+		return;
 	}
 	for (unsigned i = 0; i < usershaders.Size() && gl_shaderlightbuffer; i++)
 	{
@@ -612,7 +674,7 @@ bool gl_SpritesShareBrightmap()
 
 bool FShaderManager::LightBufferOK() const
 {
-	return gl_shaderlightbuffer;
+	return gl_shaderlightbuffer || gl.vulkan;
 }
 
 FShaderManager::FShaderManager()
@@ -739,6 +801,12 @@ int FShaderManager::Find(const char * shn)
 
 void FShaderManager::SetActiveShader(FShader *sh)
 {
+	if (gl.vulkan)
+	{
+		vk->SetShader(sh == NULL ? FVulkanRenderer::SHADER_FIXED : sh->GetVkShader());
+		mActiveShader = sh;
+		return;
+	}
 	// shadermodel needs to be tested here because without it UseProgram will be NULL.
 	if (gl.shadermodel > 0 && mActiveShader != sh)
 	{
@@ -757,7 +825,7 @@ FShader *FShaderManager::BindEffect(int effect)
 {
 	if (effect > 0 && effect <= NUM_EFFECTS && mEffectShaders[effect-1] != NULL)
 	{
-		mEffectShaders[effect-1]->Bind(0);
+		if (!mEffectShaders[effect-1]->Bind(0)) return NULL;
 		return mEffectShaders[effect-1];
 	}
 	return NULL;

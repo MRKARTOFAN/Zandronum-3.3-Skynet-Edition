@@ -2319,9 +2319,7 @@ static unsigned long long Occ_PolyKey()
 static bool Occ_PoolReady(FOccPool &pool)
 {
 	// The card works through them in order, so if the last one is done, all are.
-	GLuint avail = 0;
-	glGetQueryObjectuiv(pool.queries[pool.issued.Size() - 1], GL_QUERY_RESULT_AVAILABLE, &avail);
-	return avail != 0;
+	return gl_State.QueryReady(pool.queries[pool.issued.Size() - 1]);
 }
 
 static void Occ_ApplyPool(FOccPool &pool, bool wait)
@@ -2332,8 +2330,7 @@ static void Occ_ApplyPool(FOccPool &pool, bool wait)
 	for (unsigned int i = 0; i < n; i++)
 	{
 		const FOccQuery &q = pool.issued[i];
-		GLuint samples = 1;
-		glGetQueryObjectuiv(pool.queries[i], GL_QUERY_RESULT, &samples);
+		const unsigned int samples = gl_State.GetQuery(pool.queries[i]);
 		if (q.region >= (int)Occ.regions.Size()) continue;
 		FOccRegion &reg = Occ.regions[q.region];
 		if (pool.frame < reg.resultframe) continue;
@@ -2653,9 +2650,7 @@ void gl_OcclusionQueries()
 	pool.frame = Occ.frame;
 	if (pool.queries.Size() < Occ.queue.Size())
 	{
-		const unsigned int old = pool.queries.Size();
-		pool.queries.Resize(Occ.queue.Size());
-		glGenQueries(Occ.queue.Size() - old, &pool.queries[old]);
+		while (pool.queries.Size() < Occ.queue.Size()) pool.queries.Push(gl_State.GenQuery());
 	}
 
 	// The view, to find out which edges of it cut the boxes
@@ -2682,11 +2677,14 @@ void gl_OcclusionQueries()
 	gl_State.ColorMask(false);
 	gl_State.DepthMask(GL_FALSE);
 	gl_State.DepthFunc(GL_LEQUAL);
-	glBindBuffer(GL_ARRAY_BUFFER, 0);
-	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
-	glDisableClientState(GL_TEXTURE_COORD_ARRAY);
-	glDisableClientState(GL_COLOR_ARRAY);
-	glEnableClientState(GL_VERTEX_ARRAY);
+	if (!gl.vulkan)
+	{
+		glBindBuffer(GL_ARRAY_BUFFER, 0);
+		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+		glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+		glDisableClientState(GL_COLOR_ARRAY);
+		glEnableClientState(GL_VERTEX_ARRAY);
+	}
 
 	static const int faces[36] =
 	{
@@ -2738,18 +2736,25 @@ void gl_OcclusionQueries()
 		FOccQuery q = { Occ.queue[i], cut, nearclip, vx, vy, vz, { c[0][0], c[0][1], c[0][2], c[7][0], c[7][1], c[7][2] } };
 		pool.issued.Push(q);
 	}
-	glVertexPointer(3, GL_FLOAT, 0, &verts[0]);
+	if (!gl.vulkan) glVertexPointer(3, GL_FLOAT, 0, &verts[0]);
 	for (unsigned int i = 0; i < Occ.queue.Size(); i++)
 	{
-		glBeginQuery(GL_SAMPLES_PASSED, pool.queries[i]);
-		glDrawArrays(GL_TRIANGLES, i * 36, 36);
-		glEndQuery(GL_SAMPLES_PASSED);
+		gl_State.BeginQuery(pool.queries[i]);
+		if (gl.vulkan)
+		{
+			const float *v = &verts[i * 36 * 3];
+			gl_Batch.BeginPrimitive(GL_TRIANGLES);
+			for (int k = 0; k < 36; k++, v += 3) gl_Batch.Vertex(v[0], v[1], v[2]);
+			gl_Batch.EndPrimitive();
+		}
+		else glDrawArrays(GL_TRIANGLES, i * 36, 36);
+		gl_State.EndQuery(pool.queries[i]);
 	}
 	Occ.tested = Occ.queue.Size();
 	Occ.queue.Clear();
-	glFlush();	// so that the card starts on them now and not only at the end of the frame
+	gl_State.Flush();	// so that the card starts on them now and not only at the end of the frame
 
-	glDisableClientState(GL_VERTEX_ARRAY);
+	if (!gl.vulkan) glDisableClientState(GL_VERTEX_ARRAY);
 	GLRenderer->mVBO->BindVBO();	// the rest of the renderer expects it
 	gl_State.DepthFunc(depthfunc);
 	gl_State.DepthMask(depthmask);

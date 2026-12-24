@@ -52,6 +52,7 @@
 #include "gl/system/gl_interface.h"
 #include "gl/renderer/gl_renderer.h"
 #include "gl/renderer/gl_pipelinestate.h"
+#include "gl/vulkan/vk_renderer.h"
 #include "gl/renderer/gl_renderstate.h"
 #include "gl/system/gl_framebuffer.h"
 #include "gl/textures/gl_translate.h"
@@ -147,13 +148,13 @@ bool OpenGLFrameBuffer::WipeStartScreen(int type)
 
 	wipestartscreen = new FHardwareTexture(Width, Height, false, false, false, true);
 	wipestartscreen->CreateTexture(NULL, Width, Height, false, 0, CM_DEFAULT);
-	glFinish();
+	if (!gl.vulkan) glFinish();
 	wipestartscreen->Bind(0, CM_DEFAULT);
-	glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, Width, Height);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	gl_State.CopyScreen(Width, Height);
+	gl_State.TexParameter(GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	gl_State.TexParameter(GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	gl_State.TexParameter(GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	gl_State.TexParameter(GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
 	return true;
 }
@@ -170,13 +171,13 @@ void OpenGLFrameBuffer::WipeEndScreen()
 {
 	wipeendscreen = new FHardwareTexture(Width, Height, false, false, false, true);
 	wipeendscreen->CreateTexture(NULL, Width, Height, false, 0, CM_DEFAULT);
-	glFlush();
+	gl_State.Flush();
 	wipeendscreen->Bind(0, CM_DEFAULT);
-	glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, Width, Height);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	gl_State.CopyScreen(Width, Height);
+	gl_State.TexParameter(GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	gl_State.TexParameter(GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	gl_State.TexParameter(GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	gl_State.TexParameter(GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 	Unlock();
 }
 
@@ -453,6 +454,20 @@ OpenGLFrameBuffer::Wiper_Burn::~Wiper_Burn()
 //
 //==========================================================================
 
+static void SetTexCoords(float u1, float v1, float u2, float v2)
+{
+	if (gl.vulkan)
+	{
+		// The shader for this takes the second ones from here.
+		gl_Batch.TexCoord(u1, v1);
+		gl_Batch.FogParams(u2, v2, 0);
+		return;
+	}
+	// [Karto] With glTexCoord for the first texture, AMD's driver gets the second one's coordinates wrong.
+	glMultiTexCoord2f(GL_TEXTURE0, u1, v1);
+	glMultiTexCoord2f(GL_TEXTURE1, u2, v2);
+}
+
 bool OpenGLFrameBuffer::Wiper_Burn::Run(int ticks, OpenGLFrameBuffer *fb)
 {
 	bool done;
@@ -508,19 +523,23 @@ bool OpenGLFrameBuffer::Wiper_Burn::Run(int ticks, OpenGLFrameBuffer *fb)
 
 	gl_RenderState.SetTextureMode(TM_MODULATE);
 	gl_RenderState.Apply(true);
-	gl_State.ActiveTexture(1);
-	glEnable(GL_TEXTURE_2D);
+	if (gl.vulkan) vk->SetShader(FVulkanRenderer::SHADER_BURN);
+	else
+	{
+		gl_State.ActiveTexture(1);
+		glEnable(GL_TEXTURE_2D);
 
-	// mask out the alpha channel of the wipeendscreen.
-	glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_COMBINE);
-	glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_RGB, GL_REPLACE);
-	glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE0_RGB, GL_TEXTURE1);
-	glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND0_RGB, GL_SRC_COLOR);
-	glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_ALPHA, GL_REPLACE); 
-	glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE0_ALPHA, GL_PREVIOUS);
-	glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND0_ALPHA, GL_SRC_ALPHA);
+		// mask out the alpha channel of the wipeendscreen.
+		glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_COMBINE);
+		glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_RGB, GL_REPLACE);
+		glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE0_RGB, GL_TEXTURE1);
+		glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND0_RGB, GL_SRC_COLOR);
+		glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_ALPHA, GL_REPLACE); 
+		glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE0_ALPHA, GL_PREVIOUS);
+		glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND0_ALPHA, GL_SRC_ALPHA);
 
-	gl_State.ActiveTexture(0);
+		gl_State.ActiveTexture(0);
+	}
 
 	// Burn the new screen on top of it.
 	gl_Batch.Color(1.f, 1.f, 1.f, 1.f);
@@ -528,32 +547,31 @@ bool OpenGLFrameBuffer::Wiper_Burn::Run(int ticks, OpenGLFrameBuffer *fb)
 	//BurnTexture->Bind(0, CM_DEFAULT);
 
 	BurnTexture->CreateTexture(rgb_buffer, WIDTH, HEIGHT, false, 0, CM_DEFAULT);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	gl_State.TexParameter(GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	gl_State.TexParameter(GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	gl_State.TexParameter(GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	gl_State.TexParameter(GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
 
-	// [Karto] With glTexCoord for the first texture, AMD's driver gets the second one's coordinates wrong.
 	gl_Batch.BeginPrimitive(GL_TRIANGLE_STRIP);
-	glMultiTexCoord2f(GL_TEXTURE0, 0, 0);
-	glMultiTexCoord2f(GL_TEXTURE1, 0, vb);
+	SetTexCoords(0, 0, 0, vb);
 	gl_Batch.Vertex(0, 0);
-	glMultiTexCoord2f(GL_TEXTURE0, 0, 1);
-	glMultiTexCoord2f(GL_TEXTURE1, 0, 0);
+	SetTexCoords(0, 1, 0, 0);
 	gl_Batch.Vertex(0, fb->Height);
-	glMultiTexCoord2f(GL_TEXTURE0, 1, 0);
-	glMultiTexCoord2f(GL_TEXTURE1, ur, vb);
+	SetTexCoords(1, 0, ur, vb);
 	gl_Batch.Vertex(fb->Width, 0);
-	glMultiTexCoord2f(GL_TEXTURE0, 1, 1);
-	glMultiTexCoord2f(GL_TEXTURE1, ur, 0);
+	SetTexCoords(1, 1, ur, 0);
 	gl_Batch.Vertex(fb->Width, fb->Height);
 	gl_Batch.EndPrimitive();
 
-	gl_State.ActiveTexture(1);
-	glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
-	glDisable(GL_TEXTURE_2D);
-	gl_State.ActiveTexture(0);
+	if (gl.vulkan) vk->SetShader(FVulkanRenderer::SHADER_FIXED);
+	else
+	{
+		gl_State.ActiveTexture(1);
+		glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+		glDisable(GL_TEXTURE_2D);
+		gl_State.ActiveTexture(0);
+	}
 
 	// The fire may not always stabilize, so the wipe is forced to end
 	// after an arbitrary maximum time.

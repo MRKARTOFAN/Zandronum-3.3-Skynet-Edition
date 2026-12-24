@@ -43,6 +43,7 @@
 #include "gl/renderer/gl_renderstate.h"
 #include "gl/shaders/gl_shader.h"
 #include "gl/dynlights/gl_lightbuffer.h"
+#include "gl/vulkan/vk_renderer.h"
 
 // This can be turned off in case there are problems with a driver.
 CVAR(Bool, gl_batching, true, CVAR_ARCHIVE|CVAR_GLOBALCONFIG)
@@ -120,6 +121,15 @@ void FRenderBatch::CreateBuffers()
 	mCacheSlot = NULL;
 	InvalidateCache();
 
+	if (gl.vulkan)
+	{
+		mMappedVertices[0].buffer = mVertexBuffer = vk->NewStreamBuffer(FVulkanRenderer::BUF_VERTEX, VERTEX_BUFFER_SIZE, 0, mMappedVertices[0].map);
+		mMappedIndices[0].buffer = mIndexBuffer = vk->NewStreamBuffer(FVulkanRenderer::BUF_INDEX, INDEX_BUFFER_SIZE, 0, mMappedIndices[0].map);
+		mVertexPos = mIndexPos = 0;
+		mAppliedBlend.SrcBlend = -1;	// nothing has been set yet
+		return;
+	}
+
 	// The attributes for fog and light only exist in the shaders for shader model 4.
 	if (gl.shadermodel == 4 && (gl.flags & RFL_VBO))
 	{
@@ -179,6 +189,14 @@ void FRenderBatch::RestartBuffer(unsigned int target)
 	if (vertices) mVertexPos = 0;
 	else mIndexPos = 0;
 
+	if (gl.vulkan)
+	{
+		const FVulkanRenderer::EBufferKind kind = vertices ? FVulkanRenderer::BUF_VERTEX : FVulkanRenderer::BUF_INDEX;
+		buffers[0].buffer = vk->NewStreamBuffer(kind, vertices ? VERTEX_BUFFER_SIZE : INDEX_BUFFER_SIZE, buffers[0].buffer, buffers[0].map);
+		(vertices ? mVertexBuffer : mIndexBuffer) = buffers[0].buffer;
+		return;
+	}
+
 	if (buffers[0].map == NULL)
 	{
 		glBufferData(target, vertices ? VERTEX_BUFFER_SIZE : INDEX_BUFFER_SIZE, NULL, GL_STREAM_DRAW);
@@ -209,6 +227,16 @@ void FRenderBatch::RestartBuffer(unsigned int target)
 
 void FRenderBatch::DeleteBuffers()
 {
+	if (gl.vulkan)
+	{
+		vk->DeleteBuffer(mVertexBuffer);
+		vk->DeleteBuffer(mIndexBuffer);
+		vk->DeleteBuffer(mStaticVertexBuffer);
+		vk->DeleteBuffer(mStaticIndexBuffer);
+		memset(mMappedVertices, 0, sizeof(mMappedVertices));
+		memset(mMappedIndices, 0, sizeof(mMappedIndices));
+		mVertexBuffer = mIndexBuffer = mStaticVertexBuffer = mStaticIndexBuffer = 0;
+	}
 	if (mMappedVertices[0].map != NULL)
 	{
 		DeleteMappedBuffers(mMappedVertices);
@@ -328,6 +356,7 @@ void FRenderBatch::End()
 	UnbindArrays();
 	ApplyBlendState();
 	mActive = false;
+	if (gl.vulkan) return;
 
 	// The current attributes are undefined after drawing with arrays enabled.
 	glColor4fv(mCurrent.color);
@@ -346,6 +375,13 @@ void FRenderBatch::End()
 
 void FRenderBatch::ApplyBlendState()
 {
+	if (gl.vulkan)
+	{
+		vk->SetBlend(mBlend.SrcBlend, mBlend.DstBlend, mBlend.BlendEquation, mBlend.AlphaTest ? mBlend.AlphaFunc : 0);
+		vk->mParams.alphathreshold = mBlend.AlphaThreshold;
+		mAppliedBlend = mBlend;
+		return;
+	}
 	if (mBlend.SrcBlend != mAppliedBlend.SrcBlend || mBlend.DstBlend != mAppliedBlend.DstBlend)
 	{
 		glBlendFunc(mBlend.SrcBlend, mBlend.DstBlend);
@@ -374,7 +410,7 @@ void FRenderBatch::ApplyBlendState()
 
 void FRenderBatch::BindArrays()
 {
-	if (mArraysBound) return;
+	if (mArraysBound || gl.vulkan) return;
 	mArraysBound = true;
 
 	glBindBuffer(GL_ARRAY_BUFFER, mVertexBuffer);
@@ -480,12 +516,20 @@ void FRenderBatch::DoFlushStream()
 	Upload(GL_ELEMENT_ARRAY_BUFFER, mIndexPos, indexsize, &mIndices[0]);
 	// The lights these primitives use must be in the GL buffer.
 	if (GLRenderer->mLightBuffer != NULL) GLRenderer->mLightBuffer->Upload();
-	glDrawElements(GL_TRIANGLES, mIndexCount, GL_UNSIGNED_INT, (const char *)NULL + mIndexPos);
+	DrawIndices(GL_TRIANGLES, mIndexCount);
 
 	mVertexPos += vertexsize;
 	mIndexPos += indexsize;
 	mVertexCount = mIndexCount = 0;
 	batch_drawcalls++;
+}
+
+// Draws indices that are already in the buffer at mIndexPos.
+void FRenderBatch::DrawIndices(int type, int count)
+{
+	const void *offset = (const char *)NULL + mIndexPos;
+	if (gl.vulkan) vk->Draw(type, mVertexBuffer, mIndexBuffer, &count, &offset, 1);
+	else glDrawElements(type, count, GL_UNSIGNED_INT, offset);
 }
 
 enum { GROUP_TYPE = 0x7fffffff };	// not a real primitive type, keeps the keys apart
@@ -542,6 +586,19 @@ void FRenderBatch::PrepareStatic()
 	// Every triangle fan of n vertices needs (n-2)*3 indices, so 3 per vertex is enough.
 	const unsigned int vertices = mStaticWanted;
 	const unsigned int indices = vertices * 3;
+	if (gl.vulkan)
+	{
+		if (vertices != mStaticVertexCapacity)
+		{
+			vk->DeleteBuffer(mStaticVertexBuffer);
+			vk->DeleteBuffer(mStaticIndexBuffer);
+			mStaticVertexBuffer = vk->CreateBuffer(FVulkanRenderer::BUF_VERTEX, vertices * sizeof(FBatchVertex));
+			mStaticIndexBuffer = vk->CreateBuffer(FVulkanRenderer::BUF_INDEX, indices * sizeof(unsigned int));
+			mStaticVertexCapacity = vertices;
+			mStaticIndexCapacity = indices;
+		}
+		return;
+	}
 	if (mStaticVertexBuffer == 0) glGenBuffers(1, &mStaticVertexBuffer);
 	if (mStaticIndexBuffer == 0) glGenBuffers(1, &mStaticIndexBuffer);
 	if (vertices != mStaticVertexCapacity)
@@ -836,7 +893,7 @@ void FRenderBatch::EndStaticPrimitive(unsigned int id)
 }
 
 // Contiguous uploads become one.
-template<class T> static void UploadRuns(unsigned int target, TArray<T> &data, TArray<FBatchStaticUpload> &uploads)
+template<class T> static void UploadRuns(unsigned int target, unsigned int buffer, TArray<T> &data, TArray<FBatchStaticUpload> &uploads)
 {
 	unsigned int src = 0;
 	for (unsigned int i = 0; i < uploads.Size(); )
@@ -849,7 +906,8 @@ template<class T> static void UploadRuns(unsigned int target, TArray<T> &data, T
 			count += uploads[j].count;
 			j++;
 		}
-		glBufferSubData(target, dest * sizeof(T), count * sizeof(T), &data[src]);
+		if (gl.vulkan) vk->UpdateBuffer(buffer, dest * sizeof(T), count * sizeof(T), &data[src]);
+		else glBufferSubData(target, dest * sizeof(T), count * sizeof(T), &data[src]);
 		src += count;
 		i = j;
 	}
@@ -861,8 +919,8 @@ void FRenderBatch::UploadStatic()
 {
 	if (mStaticVertexUploads.Size() > 0)
 	{
-		glBindBuffer(GL_ARRAY_BUFFER, mStaticVertexBuffer);
-		UploadRuns(GL_ARRAY_BUFFER, mStaticNewVertices, mStaticVertexUploads);
+		if (!gl.vulkan) glBindBuffer(GL_ARRAY_BUFFER, mStaticVertexBuffer);
+		UploadRuns(GL_ARRAY_BUFFER, mStaticVertexBuffer, mStaticNewVertices, mStaticVertexUploads);
 	}
 	if (mStaticIndexUploads.Size() > 0)
 	{
@@ -873,8 +931,8 @@ void FRenderBatch::UploadStatic()
 			memcpy(&mStaticIndexCopy[up.dest], &mStaticNewIndices[src], up.count * sizeof(unsigned int));
 			src += up.count;
 		}
-		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mStaticIndexBuffer);
-		UploadRuns(GL_ELEMENT_ARRAY_BUFFER, mStaticNewIndices, mStaticIndexUploads);
+		if (!gl.vulkan) glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mStaticIndexBuffer);
+		UploadRuns(GL_ELEMENT_ARRAY_BUFFER, mStaticIndexBuffer, mStaticNewIndices, mStaticIndexUploads);
 	}
 }
 
@@ -884,6 +942,15 @@ void FRenderBatch::DrawStatic()
 	UploadStatic();
 	// The lights these primitives use must be in the GL buffer.
 	if (GLRenderer->mLightBuffer != NULL) GLRenderer->mLightBuffer->Upload();
+
+	if (gl.vulkan)
+	{
+		vk->Draw(GL_TRIANGLES, mStaticVertexBuffer, mStaticIndexBuffer, &mStaticCounts[0], &mStaticOffsets[0], mStaticCounts.Size());
+		batch_drawcalls++;
+		mStaticCounts.Clear();
+		mStaticOffsets.Clear();
+		return;
+	}
 
 	glBindBuffer(GL_ARRAY_BUFFER, mStaticVertexBuffer);
 	SetArrayPointers();
@@ -916,7 +983,7 @@ void FRenderBatch::DrawStatic()
 			RestartBuffer(GL_ELEMENT_ARRAY_BUFFER);
 		}
 		Upload(GL_ELEMENT_ARRAY_BUFFER, mIndexPos, size, &mStaticGathered[0]);
-		glDrawElements(GL_TRIANGLES, mStaticGathered.Size(), GL_UNSIGNED_INT, (const char *)NULL + mIndexPos);
+		DrawIndices(GL_TRIANGLES, mStaticGathered.Size());
 		mIndexPos += size;
 	}
 	batch_drawcalls++;
@@ -941,14 +1008,14 @@ void FRenderBatch::Color(float r, float g, float b, float a)
 	mCurrent.color[1] = g;
 	mCurrent.color[2] = b;
 	mCurrent.color[3] = a;
-	if (!mActive) glColor4f(r, g, b, a);
+	if (IsDirect()) glColor4f(r, g, b, a);
 }
 
 void FRenderBatch::LightLevel(float light)
 {
 	mAttrKeyValid = false;
 	mCurrent.lightlevel = light;
-	if (!mActive) glVertexAttrib1f(VATTR_LIGHTLEVEL, light);
+	if (IsDirect()) glVertexAttrib1f(VATTR_LIGHTLEVEL, light);
 }
 
 void FRenderBatch::FogParams(float factor, float dist, float density)
@@ -966,7 +1033,7 @@ void FRenderBatch::LightIndex(float index)
 		mAttrKeyValid = false;
 		mCurrent.lightindex = index;
 	}
-	if (!mActive) glVertexAttrib1f(VATTR_LIGHTINDEX, index);
+	if (IsDirect()) glVertexAttrib1f(VATTR_LIGHTINDEX, index);
 }
 
 void FRenderBatch::GlowDistance(float top, float bottom)
@@ -974,7 +1041,7 @@ void FRenderBatch::GlowDistance(float top, float bottom)
 	mAttrKeyValid = false;
 	mCurrent.glowdist[0] = top;
 	mCurrent.glowdist[1] = bottom;
-	if (!mActive) glVertexAttrib2f(VATTR_GLOWDISTANCE, top, bottom);
+	if (IsDirect()) glVertexAttrib2f(VATTR_GLOWDISTANCE, top, bottom);
 }
 
 //==========================================================================
@@ -990,7 +1057,7 @@ void FRenderBatch::GrowVertexArray()
 
 void FRenderBatch::BeginPrimitive(int type)
 {
-	if (!mActive)
+	if (IsDirect())
 	{
 		glBegin(type);
 		return;
@@ -1011,7 +1078,7 @@ bool FRenderBatch::BeginCachedPrimitive(int type, const FBatchKey &inkey, FBatch
 {
 	if (!mActive)
 	{
-		glBegin(type);
+		BeginPrimitive(type);
 		return false;
 	}
 
@@ -1135,11 +1202,61 @@ void FRenderBatch::EndCachedGroup()
 	}
 }
 
+// Draws a primitive at once. Only for Vulkan, which has no glBegin.
+void FRenderBatch::DrawPrimitive()
+{
+	const unsigned int count = mVertexCount;
+	int type = mPrimType;
+	mIndexCount = 0;
+	if (mVertexPos + count * sizeof(FBatchVertex) > VERTEX_BUFFER_SIZE)
+	{
+		RestartBuffer(GL_ARRAY_BUFFER);
+		InvalidateCache();
+		mBatchBase = 0;
+	}
+	if (type == GL_TRIANGLE_STRIP || type == GL_TRIANGLE_FAN)
+	{
+		if (count >= 3) AddIndices(mBatchBase, count);
+		type = GL_TRIANGLES;
+	}
+	else
+	{
+		if (mIndices.Size() < count * 2) mIndices.Resize(MAX(4096u, count * 2));
+		if (type == GL_QUADS)
+		{
+			for (unsigned int i = 0; i + 4 <= count; i += 4)
+			{
+				static const int corners[] = { 0, 1, 2, 0, 2, 3 };
+				for (int j = 0; j < 6; j++) mIndices[mIndexCount++] = mBatchBase + i + corners[j];
+			}
+			type = GL_TRIANGLES;
+		}
+		else while (mIndexCount < count)
+		{
+			mIndices[mIndexCount] = mBatchBase + mIndexCount;
+			mIndexCount++;
+		}
+	}
+	if (mIndexCount > 0)
+	{
+		const unsigned int vertexsize = count * sizeof(FBatchVertex), indexsize = mIndexCount * sizeof(unsigned int);
+		if (mIndexPos + indexsize > INDEX_BUFFER_SIZE) RestartBuffer(GL_ELEMENT_ARRAY_BUFFER);
+		Upload(GL_ARRAY_BUFFER, mVertexPos, vertexsize, &mVertices[0]);
+		Upload(GL_ELEMENT_ARRAY_BUFFER, mIndexPos, indexsize, &mIndices[0]);
+		if (GLRenderer->mLightBuffer != NULL) GLRenderer->mLightBuffer->Upload();
+		DrawIndices(type, mIndexCount);
+		mVertexPos += vertexsize;
+		mIndexPos += indexsize;
+	}
+	mVertexCount = mIndexCount = 0;
+}
+
 void FRenderBatch::EndPrimitive()
 {
 	if (!mActive)
 	{
-		glEnd();
+		if (gl.vulkan) DrawPrimitive();
+		else glEnd();
 		return;
 	}
 
@@ -1220,7 +1337,7 @@ bool FRenderBatch::BlendFunc(int src, int dst)
 {
 	mBlend.SrcBlend = src;
 	mBlend.DstBlend = dst;
-	if (mActive) return true;
+	if (!IsDirect()) return true;
 	mAppliedBlend.SrcBlend = src;
 	mAppliedBlend.DstBlend = dst;
 	return false;
@@ -1229,7 +1346,7 @@ bool FRenderBatch::BlendFunc(int src, int dst)
 bool FRenderBatch::BlendEquation(int eq)
 {
 	mBlend.BlendEquation = eq;
-	if (mActive) return true;
+	if (!IsDirect()) return true;
 	mAppliedBlend.BlendEquation = eq;
 	return false;
 }
@@ -1238,7 +1355,7 @@ bool FRenderBatch::AlphaFunc(int func, float threshold)
 {
 	mBlend.AlphaFunc = func;
 	mBlend.AlphaThreshold = threshold;
-	if (mActive) return true;
+	if (!IsDirect()) return true;
 	mAppliedBlend.AlphaFunc = func;
 	mAppliedBlend.AlphaThreshold = threshold;
 	return false;
@@ -1247,7 +1364,7 @@ bool FRenderBatch::AlphaFunc(int func, float threshold)
 bool FRenderBatch::EnableAlphaTest(bool on)
 {
 	mBlend.AlphaTest = on;
-	if (mActive) return true;
+	if (!IsDirect()) return true;
 	mAppliedBlend.AlphaTest = on;
 	return false;
 }

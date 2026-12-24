@@ -128,8 +128,27 @@ public:
 	void Clear(int buffers);
 	void ClipPlane(int plane, const double *equation);
 
-	// Matrices
+	// Textures, always for the active texture unit
 	void ActiveTexture(int unit);
+	unsigned int GenTexture();
+	void DeleteTexture(unsigned int texture);
+	void BindTexture(unsigned int texture);
+	void TexParameter(int parameter, int value);
+	void TexImage(int format, int w, int h, bool mipmap, const void *data);	// data is always RGBA
+	void TexSubImage(int x, int y, int w, int h, const void *data);
+	void CopyScreen(int w, int h);			// from the lower left corner of the screen
+
+	// Occlusion queries
+	unsigned int GenQuery();
+	void BeginQuery(unsigned int query);
+	void EndQuery(unsigned int query);
+	bool QueryReady(unsigned int query);
+	unsigned int GetQuery(unsigned int query);
+
+	void Flush();							// sends everything to the card
+	void ReadPixels(int x, int y, int w, int h, unsigned char *rgb);
+
+	// Matrices
 	void MatrixMode(int mode);
 	void LoadIdentity();
 	void PushMatrix();

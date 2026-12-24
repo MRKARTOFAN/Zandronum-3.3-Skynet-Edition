@@ -7,6 +7,7 @@
 #include "tarray.h"
 #include "doomtype.h"
 #include "gl/renderer/gl_pipelinestate.h"
+#include "gl/vulkan/vk_renderer.h"
 
 FPipelineState gl_State;
 
@@ -97,7 +98,8 @@ void FPipelineState::ClearColor(float r, float g, float b, float a)
 
 void FPipelineState::Clear(int buffers)
 {
-	if (!gl.vulkan) glClear(buffers);
+	if (gl.vulkan) vk->Clear(buffers);
+	else glClear(buffers);
 }
 
 void FPipelineState::ClipPlane(int plane, const double *equation)
@@ -135,6 +137,138 @@ void FPipelineState::ClipPlane(int plane, const double *equation)
 
 //==========================================================================
 //
+// Textures
+//
+//==========================================================================
+
+void FPipelineState::ActiveTexture(int unit)
+{
+	mActiveTexture = unit;
+	if (!gl.vulkan) glActiveTexture(GL_TEXTURE0 + unit);
+}
+
+unsigned int FPipelineState::GenTexture()
+{
+	if (gl.vulkan) return vk->GenTexture();
+	unsigned int texture = 0;
+	glGenTextures(1, &texture);
+	return texture;
+}
+
+void FPipelineState::DeleteTexture(unsigned int texture)
+{
+	if (!gl.vulkan) glDeleteTextures(1, &texture);
+	else if (vk != NULL) vk->DeleteTexture(texture);
+}
+
+void FPipelineState::BindTexture(unsigned int texture)
+{
+	if (gl.vulkan) vk->BindTexture(mActiveTexture, texture);
+	else glBindTexture(GL_TEXTURE_2D, texture);
+}
+
+void FPipelineState::TexParameter(int parameter, int value)
+{
+	if (gl.vulkan) vk->TexParameter(mActiveTexture, parameter, value);
+	else glTexParameteri(GL_TEXTURE_2D, parameter, value);
+}
+
+void FPipelineState::TexImage(int format, int w, int h, bool mipmap, const void *data)
+{
+	if (gl.vulkan)
+	{
+		vk->TexImage(mActiveTexture, w, h, mipmap, format == GL_ALPHA8, data);
+		return;
+	}
+	glTexParameteri(GL_TEXTURE_2D, GL_GENERATE_MIPMAP, mipmap);
+	glTexImage2D(GL_TEXTURE_2D, 0, format, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
+}
+
+void FPipelineState::TexSubImage(int x, int y, int w, int h, const void *data)
+{
+	if (gl.vulkan)
+	{
+		vk->TexSubImage(mActiveTexture, x, y, w, h, data);
+		return;
+	}
+	glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+	glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, GL_RGBA, GL_UNSIGNED_BYTE, data);
+}
+
+void FPipelineState::CopyScreen(int w, int h)
+{
+	if (gl.vulkan) vk->CopyScreen(mActiveTexture, 0, 0, w, h);
+	else glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
+}
+
+//==========================================================================
+//
+// Occlusion queries
+//
+//==========================================================================
+
+unsigned int FPipelineState::GenQuery()
+{
+	if (gl.vulkan) return vk->GenQuery();
+	unsigned int query = 0;
+	glGenQueries(1, &query);
+	return query;
+}
+
+void FPipelineState::BeginQuery(unsigned int query)
+{
+	if (gl.vulkan) vk->BeginQuery(query);
+	else glBeginQuery(GL_SAMPLES_PASSED, query);
+}
+
+void FPipelineState::EndQuery(unsigned int query)
+{
+	if (gl.vulkan) vk->EndQuery(query);
+	else glEndQuery(GL_SAMPLES_PASSED);
+}
+
+bool FPipelineState::QueryReady(unsigned int query)
+{
+	if (gl.vulkan) return vk->QueryReady(query);
+	GLuint avail = 0;
+	glGetQueryObjectuiv(query, GL_QUERY_RESULT_AVAILABLE, &avail);
+	return avail != 0;
+}
+
+unsigned int FPipelineState::GetQuery(unsigned int query)
+{
+	if (gl.vulkan) return vk->GetQuery(query);
+	GLuint samples = 1;
+	glGetQueryObjectuiv(query, GL_QUERY_RESULT, &samples);
+	return samples;
+}
+
+//==========================================================================
+//
+//
+//
+//==========================================================================
+
+void FPipelineState::Flush()
+{
+	if (gl.vulkan) vk->Submit();
+	else glFlush();
+}
+
+void FPipelineState::ReadPixels(int x, int y, int w, int h, unsigned char *rgb)
+{
+	if (gl.vulkan)
+	{
+		vk->ReadPixels(x, y, w, h, rgb);
+		return;
+	}
+	glPixelStorei(GL_PACK_ALIGNMENT, 1);
+	glReadPixels(x, y, w, h, GL_RGB, GL_UNSIGNED_BYTE, rgb);
+	glPixelStorei(GL_PACK_ALIGNMENT, 4);
+}
+
+//==========================================================================
+//
 // Matrices. OpenGL keeps its own.
 //
 //==========================================================================
@@ -156,12 +290,6 @@ void FMatrix::Multiply(const float *other)
 		}
 	}
 	memcpy(m, r, sizeof(m));
-}
-
-void FPipelineState::ActiveTexture(int unit)
-{
-	mActiveTexture = unit;
-	if (!gl.vulkan) glActiveTexture(GL_TEXTURE0 + unit);
 }
 
 void FPipelineState::MatrixMode(int mode)

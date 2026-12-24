@@ -116,8 +116,11 @@ void FGLRenderer::Initialize()
 	// This is done only once because such queries can force the driver to wait for its worker thread.
 	GLboolean supportsStereo = false;
 	GLboolean supportsBuffered = false;
-	glGetBooleanv(GL_STEREO, &supportsStereo);
-	glGetBooleanv(GL_DOUBLEBUFFER, &supportsBuffered);
+	if (!gl.vulkan)
+	{
+		glGetBooleanv(GL_STEREO, &supportsStereo);
+		glGetBooleanv(GL_DOUBLEBUFFER, &supportsBuffered);
+	}
 	mStereoSupported = supportsStereo && supportsBuffered;
 
 	mFBID = 0;

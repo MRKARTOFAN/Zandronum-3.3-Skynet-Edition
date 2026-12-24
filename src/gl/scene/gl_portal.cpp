@@ -203,10 +203,10 @@ bool GLPortal::Start(bool usestencil, bool doquery)
 			// If occlusion query is supported let's use it to avoid rendering portals that aren't visible
 			if (doquery && gl.flags&RFL_OCCLUSION_QUERY)
 			{
-				if (!QueryObject) glGenQueries(1, &QueryObject);
+				if (!QueryObject) QueryObject = gl_State.GenQuery();
 				if (QueryObject) 
 				{
-					glBeginQuery(GL_SAMPLES_PASSED_ARB, QueryObject);
+					gl_State.BeginQuery(QueryObject);
 				}
 				else doquery = false;	// some kind of error happened
 					
@@ -216,7 +216,7 @@ bool GLPortal::Start(bool usestencil, bool doquery)
 
 			if (doquery && gl.flags&RFL_OCCLUSION_QUERY)
 			{
-				glEndQuery(GL_SAMPLES_PASSED_ARB);
+				gl_State.EndQuery(QueryObject);
 			}
 
 			// Clear Z-buffer
@@ -235,9 +235,7 @@ bool GLPortal::Start(bool usestencil, bool doquery)
 
 			if (doquery && gl.flags&RFL_OCCLUSION_QUERY)
 			{
-				GLuint sampleCount;
-
-				glGetQueryObjectuiv(QueryObject, GL_QUERY_RESULT_ARB, &sampleCount);
+				const unsigned int sampleCount = gl_State.GetQuery(QueryObject);
 
 				if (sampleCount==0) 	// not visible
 				{
