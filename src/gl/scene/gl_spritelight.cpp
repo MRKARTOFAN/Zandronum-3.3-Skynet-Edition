@@ -180,7 +180,32 @@ static void MakeSpriteLightGrid(FSubsectorSpriteLights &sl)
 	sl.y0 = y0;
 	sl.cellsize = cellsize;
 }
-unsigned gl_spritelightframe = 1;	// FGLRenderer::RenderViewpoint counts it up
+static unsigned gl_spritelightframe = 1;	// see gl_UpdateSpriteLights
+
+//==========================================================================
+//
+// [Karto] Sprites are lit at their real position, not the interpolated one,
+// so between two tics nothing changes and frames can use what the last one
+// worked out. Clients also move things when a packet arrives.
+//
+//==========================================================================
+
+void gl_UpdateSpriteLights(bool relinked)
+{
+	OVERRIDE_LIGHTS_SIZE_IF_NECESSARY
+
+	extern unsigned CLIENT_PacketsParsed;
+	static int lasttic = -1;
+	static unsigned lastpackets;
+	static float lastsize, lastintensity;
+
+	if (!relinked && lasttic == gametic && lastpackets == CLIENT_PacketsParsed && lastsize == gl_lights_size && lastintensity == gl_lights_intensity) return;
+	lasttic = gametic;
+	lastpackets = CLIENT_PacketsParsed;
+	lastsize = gl_lights_size;
+	lastintensity = gl_lights_intensity;
+	gl_spritelightframe++;
+}
 
 static const FSubsectorSpriteLights &GetSubsectorSpriteLights(subsector_t *subsec, float lights_size)
 {
@@ -400,7 +425,28 @@ static int gl_SetSpriteLight(AActor *self, fixed_t x, fixed_t y, fixed_t z, subs
 	float result[4]; // Korshun.
 
 	gl_GetLightColor(lightlevel, rellight, cm, &r, &g, &b, weapon);
-	bool res = gl_GetSpriteLight(self, x, y, z, subsec, cm? cm->colormap : 0, result);
+	const int desaturation = cm? cm->colormap : 0;
+	bool res;
+	if (self != NULL && self->SpriteLight.frame == gl_spritelightframe && self->SpriteLight.x == x && self->SpriteLight.y == y &&
+		self->SpriteLight.z == z && self->SpriteLight.desaturation == desaturation)
+	{
+		memcpy(result, self->SpriteLight.color, sizeof(self->SpriteLight.color));
+		res = self->SpriteLight.changed;
+	}
+	else
+	{
+		res = gl_GetSpriteLight(self, x, y, z, subsec, desaturation, result);
+		if (self != NULL)
+		{
+			self->SpriteLight.frame = gl_spritelightframe;
+			self->SpriteLight.x = x;
+			self->SpriteLight.y = y;
+			self->SpriteLight.z = z;
+			self->SpriteLight.desaturation = desaturation;
+			memcpy(self->SpriteLight.color, result, sizeof(self->SpriteLight.color));
+			self->SpriteLight.changed = res;
+		}
+	}
 	if (!res || glset.lightmode == 8)
 	{
 		r *= ThingColor.r/255.f;
