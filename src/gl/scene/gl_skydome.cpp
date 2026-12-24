@@ -126,14 +126,14 @@ static void SkyVertex(int r, int c)
 		}
 		
 		
-		glTexCoord2f(skymirror? -u:u, v);
+		gl_Batch.TexCoord(skymirror? -u:u, v);
 	}
 	if (r != 4) y+=FRACUNIT*300;
 	// And finally the vertex.
 	fx =-FIXED2FLOAT(x);	// Doom mirrors the sky vertically!
 	fy = FIXED2FLOAT(y);
 	fz = FIXED2FLOAT(z);
-	glVertex3f(fx, fy - 1.f, fz);
+	gl_Batch.Vertex(fx, fy - 1.f, fz);
 }
 
 
@@ -182,13 +182,13 @@ static void RenderSkyHemisphere(int hemi, bool mirror)
 
 		if (!secondlayer)
 		{
-			glColor3f(R, G ,B);
-			glBegin(GL_TRIANGLE_FAN);
+			gl_Batch.Color(R, G ,B);
+			gl_Batch.BeginPrimitive(GL_TRIANGLE_FAN);
 			for(c = 0; c < columns; c++)
 			{
 				SkyVertex(1, c);
 			}
-			glEnd();
+			gl_Batch.EndPrimitive();
 		}
 
 		gl_RenderState.EnableTexture(true);
@@ -199,12 +199,12 @@ static void RenderSkyHemisphere(int hemi, bool mirror)
 	{
 		gl_RenderState.Apply(true);
 		columns=4;	// no need to do more!
-		glBegin(GL_TRIANGLE_FAN);
+		gl_Batch.BeginPrimitive(GL_TRIANGLE_FAN);
 		for(c = 0; c < columns; c++)
 		{
 			SkyVertex(0, c);
 		}
-		glEnd();
+		gl_Batch.EndPrimitive();
 	}
 	
 	// The total number of triangles per hemisphere can be calculated
@@ -213,7 +213,7 @@ static void RenderSkyHemisphere(int hemi, bool mirror)
 	{
 		if (yflip)
 		{
-			glBegin(GL_TRIANGLE_STRIP);
+			gl_Batch.BeginPrimitive(GL_TRIANGLE_STRIP);
             SkyVertex(r + 1, 0);
 			SkyVertex(r, 0);
 			for(c = 1; c <= columns; c++)
@@ -221,11 +221,11 @@ static void RenderSkyHemisphere(int hemi, bool mirror)
 				SkyVertex(r + 1, c);
 				SkyVertex(r, c);
 			}
-			glEnd();
+			gl_Batch.EndPrimitive();
 		}
 		else
 		{
-			glBegin(GL_TRIANGLE_STRIP);
+			gl_Batch.BeginPrimitive(GL_TRIANGLE_STRIP);
             SkyVertex(r, 0);
 			SkyVertex(r + 1, 0);
 			for(c = 1; c <= columns; c++)
@@ -233,7 +233,7 @@ static void RenderSkyHemisphere(int hemi, bool mirror)
 				SkyVertex(r, c);
 				SkyVertex(r + 1, c);
 			}
-			glEnd();
+			gl_Batch.EndPrimitive();
 		}
 	}
 }
@@ -370,7 +370,7 @@ static void RenderBox(FTextureID texno, FMaterial * gltex, float x_offset, int C
 	else
 		glRotatef(-180.0f+x_offset, glset.skyrotatevector2.X, glset.skyrotatevector2.Z, glset.skyrotatevector2.Y);
 
-	glColor3f(R, G ,B);
+	gl_Batch.Color(R, G ,B);
 
 	if (sb->faces[5]) 
 	{
@@ -380,61 +380,61 @@ static void RenderBox(FTextureID texno, FMaterial * gltex, float x_offset, int C
 		tex = FMaterial::ValidateTexture(sb->faces[0]);
 		tex->Bind(CM_Index, GLT_CLAMPX|GLT_CLAMPY, 0);
 		gl_RenderState.Apply();
-		glBegin(GL_TRIANGLE_FAN);
-		glTexCoord2f(0, 0);
-		glVertex3f(128.f, 128.f, -128.f);
-		glTexCoord2f(1, 0);
-		glVertex3f(-128.f, 128.f, -128.f);
-		glTexCoord2f(1, 1);
-		glVertex3f(-128.f, -128.f, -128.f);
-		glTexCoord2f(0, 1);
-		glVertex3f(128.f, -128.f, -128.f);
-		glEnd();
+		gl_Batch.BeginPrimitive(GL_TRIANGLE_FAN);
+		gl_Batch.TexCoord(0, 0);
+		gl_Batch.Vertex(128.f, 128.f, -128.f);
+		gl_Batch.TexCoord(1, 0);
+		gl_Batch.Vertex(-128.f, 128.f, -128.f);
+		gl_Batch.TexCoord(1, 1);
+		gl_Batch.Vertex(-128.f, -128.f, -128.f);
+		gl_Batch.TexCoord(0, 1);
+		gl_Batch.Vertex(128.f, -128.f, -128.f);
+		gl_Batch.EndPrimitive();
 
 		// east
 		tex = FMaterial::ValidateTexture(sb->faces[1]);
 		tex->Bind(CM_Index, GLT_CLAMPX|GLT_CLAMPY, 0);
 		gl_RenderState.Apply();
-		glBegin(GL_TRIANGLE_FAN);
-		glTexCoord2f(0, 0);
-		glVertex3f(-128.f, 128.f, -128.f);
-		glTexCoord2f(1, 0);
-		glVertex3f(-128.f, 128.f, 128.f);
-		glTexCoord2f(1, 1);
-		glVertex3f(-128.f, -128.f, 128.f);
-		glTexCoord2f(0, 1);
-		glVertex3f(-128.f, -128.f, -128.f);
-		glEnd();
+		gl_Batch.BeginPrimitive(GL_TRIANGLE_FAN);
+		gl_Batch.TexCoord(0, 0);
+		gl_Batch.Vertex(-128.f, 128.f, -128.f);
+		gl_Batch.TexCoord(1, 0);
+		gl_Batch.Vertex(-128.f, 128.f, 128.f);
+		gl_Batch.TexCoord(1, 1);
+		gl_Batch.Vertex(-128.f, -128.f, 128.f);
+		gl_Batch.TexCoord(0, 1);
+		gl_Batch.Vertex(-128.f, -128.f, -128.f);
+		gl_Batch.EndPrimitive();
 
 		// south
 		tex = FMaterial::ValidateTexture(sb->faces[2]);
 		tex->Bind(CM_Index, GLT_CLAMPX|GLT_CLAMPY, 0);
 		gl_RenderState.Apply();
-		glBegin(GL_TRIANGLE_FAN);
-		glTexCoord2f(0, 0);
-		glVertex3f(-128.f, 128.f, 128.f);
-		glTexCoord2f(1, 0);
-		glVertex3f(128.f, 128.f, 128.f);
-		glTexCoord2f(1, 1);
-		glVertex3f(128.f, -128.f, 128.f);
-		glTexCoord2f(0, 1);
-		glVertex3f(-128.f, -128.f, 128.f);
-		glEnd();
+		gl_Batch.BeginPrimitive(GL_TRIANGLE_FAN);
+		gl_Batch.TexCoord(0, 0);
+		gl_Batch.Vertex(-128.f, 128.f, 128.f);
+		gl_Batch.TexCoord(1, 0);
+		gl_Batch.Vertex(128.f, 128.f, 128.f);
+		gl_Batch.TexCoord(1, 1);
+		gl_Batch.Vertex(128.f, -128.f, 128.f);
+		gl_Batch.TexCoord(0, 1);
+		gl_Batch.Vertex(-128.f, -128.f, 128.f);
+		gl_Batch.EndPrimitive();
 
 		// west
 		tex = FMaterial::ValidateTexture(sb->faces[3]);
 		tex->Bind(CM_Index, GLT_CLAMPX|GLT_CLAMPY, 0);
 		gl_RenderState.Apply();
-		glBegin(GL_TRIANGLE_FAN);
-		glTexCoord2f(0, 0);
-		glVertex3f(128.f, 128.f, 128.f);
-		glTexCoord2f(1, 0);
-		glVertex3f(128.f, 128.f, -128.f);
-		glTexCoord2f(1, 1);
-		glVertex3f(128.f, -128.f, -128.f);
-		glTexCoord2f(0, 1);
-		glVertex3f(128.f, -128.f, 128.f);
-		glEnd();
+		gl_Batch.BeginPrimitive(GL_TRIANGLE_FAN);
+		gl_Batch.TexCoord(0, 0);
+		gl_Batch.Vertex(128.f, 128.f, 128.f);
+		gl_Batch.TexCoord(1, 0);
+		gl_Batch.Vertex(128.f, 128.f, -128.f);
+		gl_Batch.TexCoord(1, 1);
+		gl_Batch.Vertex(128.f, -128.f, -128.f);
+		gl_Batch.TexCoord(0, 1);
+		gl_Batch.Vertex(128.f, -128.f, 128.f);
+		gl_Batch.EndPrimitive();
 	}
 	else 
 	{
@@ -444,98 +444,98 @@ static void RenderBox(FTextureID texno, FMaterial * gltex, float x_offset, int C
 		tex->Bind(CM_Index, GLT_CLAMPX|GLT_CLAMPY, 0);
 
 		gl_RenderState.Apply();
-		glBegin(GL_TRIANGLE_FAN);
-		glTexCoord2f(0, 0);
-		glVertex3f(128.f, 128.f, -128.f);
-		glTexCoord2f(.25f, 0);
-		glVertex3f(-128.f, 128.f, -128.f);
-		glTexCoord2f(.25f, 1);
-		glVertex3f(-128.f, -128.f, -128.f);
-		glTexCoord2f(0, 1);
-		glVertex3f(128.f, -128.f, -128.f);
-		glEnd();
+		gl_Batch.BeginPrimitive(GL_TRIANGLE_FAN);
+		gl_Batch.TexCoord(0, 0);
+		gl_Batch.Vertex(128.f, 128.f, -128.f);
+		gl_Batch.TexCoord(.25f, 0);
+		gl_Batch.Vertex(-128.f, 128.f, -128.f);
+		gl_Batch.TexCoord(.25f, 1);
+		gl_Batch.Vertex(-128.f, -128.f, -128.f);
+		gl_Batch.TexCoord(0, 1);
+		gl_Batch.Vertex(128.f, -128.f, -128.f);
+		gl_Batch.EndPrimitive();
 
 		// east
-		glBegin(GL_TRIANGLE_FAN);
-		glTexCoord2f(.25f, 0);
-		glVertex3f(-128.f, 128.f, -128.f);
-		glTexCoord2f(.5f, 0);
-		glVertex3f(-128.f, 128.f, 128.f);
-		glTexCoord2f(.5f, 1);
-		glVertex3f(-128.f, -128.f, 128.f);
-		glTexCoord2f(.25f, 1);
-		glVertex3f(-128.f, -128.f, -128.f);
-		glEnd();
+		gl_Batch.BeginPrimitive(GL_TRIANGLE_FAN);
+		gl_Batch.TexCoord(.25f, 0);
+		gl_Batch.Vertex(-128.f, 128.f, -128.f);
+		gl_Batch.TexCoord(.5f, 0);
+		gl_Batch.Vertex(-128.f, 128.f, 128.f);
+		gl_Batch.TexCoord(.5f, 1);
+		gl_Batch.Vertex(-128.f, -128.f, 128.f);
+		gl_Batch.TexCoord(.25f, 1);
+		gl_Batch.Vertex(-128.f, -128.f, -128.f);
+		gl_Batch.EndPrimitive();
 
 		// south
-		glBegin(GL_TRIANGLE_FAN);
-		glTexCoord2f(.5f, 0);
-		glVertex3f(-128.f, 128.f, 128.f);
-		glTexCoord2f(.75f, 0);
-		glVertex3f(128.f, 128.f, 128.f);
-		glTexCoord2f(.75f, 1);
-		glVertex3f(128.f, -128.f, 128.f);
-		glTexCoord2f(.5f, 1);
-		glVertex3f(-128.f, -128.f, 128.f);
-		glEnd();
+		gl_Batch.BeginPrimitive(GL_TRIANGLE_FAN);
+		gl_Batch.TexCoord(.5f, 0);
+		gl_Batch.Vertex(-128.f, 128.f, 128.f);
+		gl_Batch.TexCoord(.75f, 0);
+		gl_Batch.Vertex(128.f, 128.f, 128.f);
+		gl_Batch.TexCoord(.75f, 1);
+		gl_Batch.Vertex(128.f, -128.f, 128.f);
+		gl_Batch.TexCoord(.5f, 1);
+		gl_Batch.Vertex(-128.f, -128.f, 128.f);
+		gl_Batch.EndPrimitive();
 
 		// west
-		glBegin(GL_TRIANGLE_FAN);
-		glTexCoord2f(.75f, 0);
-		glVertex3f(128.f, 128.f, 128.f);
-		glTexCoord2f(1, 0);
-		glVertex3f(128.f, 128.f, -128.f);
-		glTexCoord2f(1, 1);
-		glVertex3f(128.f, -128.f, -128.f);
-		glTexCoord2f(.75f, 1);
-		glVertex3f(128.f, -128.f, 128.f);
-		glEnd();
+		gl_Batch.BeginPrimitive(GL_TRIANGLE_FAN);
+		gl_Batch.TexCoord(.75f, 0);
+		gl_Batch.Vertex(128.f, 128.f, 128.f);
+		gl_Batch.TexCoord(1, 0);
+		gl_Batch.Vertex(128.f, 128.f, -128.f);
+		gl_Batch.TexCoord(1, 1);
+		gl_Batch.Vertex(128.f, -128.f, -128.f);
+		gl_Batch.TexCoord(.75f, 1);
+		gl_Batch.Vertex(128.f, -128.f, 128.f);
+		gl_Batch.EndPrimitive();
 	}
 
 	// top
 	tex = FMaterial::ValidateTexture(sb->faces[faces]);
 	tex->Bind(CM_Index, GLT_CLAMPX|GLT_CLAMPY, 0);
 	gl_RenderState.Apply();
-	glBegin(GL_TRIANGLE_FAN);
+	gl_Batch.BeginPrimitive(GL_TRIANGLE_FAN);
 	if (!sb->fliptop)
 	{
-		glTexCoord2f(0, 0);
-		glVertex3f(128.f, 128.f, -128.f);
-		glTexCoord2f(1, 0);
-		glVertex3f(-128.f, 128.f, -128.f);
-		glTexCoord2f(1, 1);
-		glVertex3f(-128.f, 128.f, 128.f);
-		glTexCoord2f(0, 1);
-		glVertex3f(128.f, 128.f, 128.f);
+		gl_Batch.TexCoord(0, 0);
+		gl_Batch.Vertex(128.f, 128.f, -128.f);
+		gl_Batch.TexCoord(1, 0);
+		gl_Batch.Vertex(-128.f, 128.f, -128.f);
+		gl_Batch.TexCoord(1, 1);
+		gl_Batch.Vertex(-128.f, 128.f, 128.f);
+		gl_Batch.TexCoord(0, 1);
+		gl_Batch.Vertex(128.f, 128.f, 128.f);
 	}
 	else
 	{
-		glTexCoord2f(0, 0);
-		glVertex3f(128.f, 128.f, 128.f);
-		glTexCoord2f(1, 0);
-		glVertex3f(-128.f, 128.f, 128.f);
-		glTexCoord2f(1, 1);
-		glVertex3f(-128.f, 128.f, -128.f);
-		glTexCoord2f(0, 1);
-		glVertex3f(128.f, 128.f, -128.f);
+		gl_Batch.TexCoord(0, 0);
+		gl_Batch.Vertex(128.f, 128.f, 128.f);
+		gl_Batch.TexCoord(1, 0);
+		gl_Batch.Vertex(-128.f, 128.f, 128.f);
+		gl_Batch.TexCoord(1, 1);
+		gl_Batch.Vertex(-128.f, 128.f, -128.f);
+		gl_Batch.TexCoord(0, 1);
+		gl_Batch.Vertex(128.f, 128.f, -128.f);
 	}
-	glEnd();
+	gl_Batch.EndPrimitive();
 
 
 	// bottom
 	tex = FMaterial::ValidateTexture(sb->faces[faces+1]);
 	tex->Bind(CM_Index, GLT_CLAMPX|GLT_CLAMPY, 0);
 	gl_RenderState.Apply();
-	glBegin(GL_TRIANGLE_FAN);
-	glTexCoord2f(0, 0);
-	glVertex3f(128.f, -128.f, -128.f);
-	glTexCoord2f(1, 0);
-	glVertex3f(-128.f, -128.f, -128.f);
-	glTexCoord2f(1, 1);
-	glVertex3f(-128.f, -128.f, 128.f);
-	glTexCoord2f(0, 1);
-	glVertex3f(128.f, -128.f, 128.f);
-	glEnd();
+	gl_Batch.BeginPrimitive(GL_TRIANGLE_FAN);
+	gl_Batch.TexCoord(0, 0);
+	gl_Batch.Vertex(128.f, -128.f, -128.f);
+	gl_Batch.TexCoord(1, 0);
+	gl_Batch.Vertex(-128.f, -128.f, -128.f);
+	gl_Batch.TexCoord(1, 1);
+	gl_Batch.Vertex(-128.f, -128.f, 128.f);
+	gl_Batch.TexCoord(0, 1);
+	gl_Batch.Vertex(128.f, -128.f, 128.f);
+	gl_Batch.EndPrimitive();
 
 
 }
@@ -615,7 +615,7 @@ void GLSkyPortal::DrawContents()
 		{
 			gl_RenderState.EnableTexture(false);
 			foglayer=true;
-			glColor4f(FadeColor.r/255.0f,FadeColor.g/255.0f,FadeColor.b/255.0f,skyfog/255.0f);
+			gl_Batch.Color(FadeColor.r/255.0f,FadeColor.g/255.0f,FadeColor.b/255.0f,skyfog/255.0f);
 			RenderDome(FNullTextureID(), NULL, 0, 0, false, CM_DEFAULT);
 			gl_RenderState.EnableTexture(true);
 			foglayer=false;

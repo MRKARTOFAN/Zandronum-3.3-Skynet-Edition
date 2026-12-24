@@ -149,18 +149,18 @@ void GLPortal::DrawPortalStencil()
 	{
 		// Cap the stencil at the top and bottom 
 		// (cheap ass version)
-		glBegin(GL_TRIANGLE_FAN);
-		glVertex3f(-32767.0f,32767.0f,-32767.0f);
-		glVertex3f(-32767.0f,32767.0f, 32767.0f);
-		glVertex3f( 32767.0f,32767.0f, 32767.0f);
-		glVertex3f( 32767.0f,32767.0f,-32767.0f);
-		glEnd();
-		glBegin(GL_TRIANGLE_FAN);
-		glVertex3f(-32767.0f,-32767.0f,-32767.0f);
-		glVertex3f(-32767.0f,-32767.0f, 32767.0f);
-		glVertex3f( 32767.0f,-32767.0f, 32767.0f);
-		glVertex3f( 32767.0f,-32767.0f,-32767.0f);
-		glEnd();
+		gl_Batch.BeginPrimitive(GL_TRIANGLE_FAN);
+		gl_Batch.Vertex(-32767.0f,32767.0f,-32767.0f);
+		gl_Batch.Vertex(-32767.0f,32767.0f, 32767.0f);
+		gl_Batch.Vertex( 32767.0f,32767.0f, 32767.0f);
+		gl_Batch.Vertex( 32767.0f,32767.0f,-32767.0f);
+		gl_Batch.EndPrimitive();
+		gl_Batch.BeginPrimitive(GL_TRIANGLE_FAN);
+		gl_Batch.Vertex(-32767.0f,-32767.0f,-32767.0f);
+		gl_Batch.Vertex(-32767.0f,-32767.0f, 32767.0f);
+		gl_Batch.Vertex( 32767.0f,-32767.0f, 32767.0f);
+		gl_Batch.Vertex( 32767.0f,-32767.0f,-32767.0f);
+		gl_Batch.EndPrimitive();
 	}
 }
 
@@ -189,7 +189,7 @@ bool GLPortal::Start(bool usestencil, bool doquery)
 		glStencilOp(GL_KEEP,GL_KEEP,GL_INCR);		// increment stencil of valid pixels
 		glColorMask(0,0,0,0);						// don't write to the graphics buffer
 		gl_RenderState.EnableTexture(false);
-		glColor3f(1,1,1);
+		gl_Batch.Color(1,1,1);
 		glDepthFunc(GL_LESS);
 		gl_RenderState.Apply();
 
@@ -357,9 +357,9 @@ void GLPortal::End(bool usestencil)
 		in_area=savedviewarea;
 		GLRenderer->SetupView(viewx, viewy, viewz, viewangle, !!(MirrorFlag&1), !!(PlaneMirrorFlag&1));
 
-		glColor4f(1,1,1,1);
+		gl_Batch.Color(1,1,1,1);
 		glColorMask(0,0,0,0);						// no graphics
-		glColor3f(1,1,1);
+		gl_Batch.Color(1,1,1);
 		gl_RenderState.EnableTexture(false);
 		gl_RenderState.Apply();
 
@@ -416,7 +416,7 @@ void GLPortal::End(bool usestencil)
 		// This draws a valid z-buffer into the stencil's contents to ensure it
 		// doesn't get overwritten by the level's geometry.
 
-		glColor4f(1,1,1,1);
+		gl_Batch.Color(1,1,1,1);
 		glDepthFunc(GL_LEQUAL);
 		glDepthRange(0,1);
 		glColorMask(0,0,0,0);						// no graphics
@@ -1005,21 +1005,21 @@ void GLHorizonPortal::DrawContents()
 	{
 		for(float y=-32768+vy; y<32768+vy;y+=4096)
 		{
-			glBegin(GL_TRIANGLE_FAN);
+			gl_Batch.BeginPrimitive(GL_TRIANGLE_FAN);
 
-			glTexCoord2f(x/64, -y/64);
-			glVertex3f(x, z, y);
+			gl_Batch.TexCoord(x/64, -y/64);
+			gl_Batch.Vertex(x, z, y);
 
-			glTexCoord2f(x/64 + 64, -y/64);
-			glVertex3f(x + 4096, z, y);
+			gl_Batch.TexCoord(x/64 + 64, -y/64);
+			gl_Batch.Vertex(x + 4096, z, y);
 
-			glTexCoord2f(x/64 + 64, -y/64 - 64);
-			glVertex3f(x + 4096, z, y + 4096);
+			gl_Batch.TexCoord(x/64 + 64, -y/64 - 64);
+			gl_Batch.Vertex(x + 4096, z, y + 4096);
 
-			glTexCoord2f(x/64, -y/64 - 64);
-			glVertex3f(x, z, y + 4096);
+			gl_Batch.TexCoord(x/64, -y/64 - 64);
+			gl_Batch.Vertex(x, z, y + 4096);
 
-			glEnd();
+			gl_Batch.EndPrimitive();
 
 		}
 	}
@@ -1031,34 +1031,34 @@ void GLHorizonPortal::DrawContents()
 	// Since I can't draw into infinity there can always be a
 	// small gap
 
-	glBegin(GL_TRIANGLE_STRIP);
+	gl_Batch.BeginPrimitive(GL_TRIANGLE_STRIP);
 
-	glTexCoord2f(512.f, 0);
-	glVertex3f(-32768+vx, z, -32768+vy);
-	glTexCoord2f(512.f, tz);
-	glVertex3f(-32768+vx, vz, -32768+vy);
+	gl_Batch.TexCoord(512.f, 0);
+	gl_Batch.Vertex(-32768+vx, z, -32768+vy);
+	gl_Batch.TexCoord(512.f, tz);
+	gl_Batch.Vertex(-32768+vx, vz, -32768+vy);
 
-	glTexCoord2f(-512.f, 0);
-	glVertex3f(-32768+vx, z,  32768+vy);
-	glTexCoord2f(-512.f, tz);
-	glVertex3f(-32768+vx, vz,  32768+vy);
+	gl_Batch.TexCoord(-512.f, 0);
+	gl_Batch.Vertex(-32768+vx, z,  32768+vy);
+	gl_Batch.TexCoord(-512.f, tz);
+	gl_Batch.Vertex(-32768+vx, vz,  32768+vy);
 
-	glTexCoord2f(512.f, 0);
-	glVertex3f( 32768+vx, z,  32768+vy);
-	glTexCoord2f(512.f, tz);
-	glVertex3f( 32768+vx, vz,  32768+vy);
+	gl_Batch.TexCoord(512.f, 0);
+	gl_Batch.Vertex( 32768+vx, z,  32768+vy);
+	gl_Batch.TexCoord(512.f, tz);
+	gl_Batch.Vertex( 32768+vx, vz,  32768+vy);
 
-	glTexCoord2f(-512.f, 0);
-	glVertex3f( 32768+vx, z, -32768+vy);
-	glTexCoord2f(-512.f, tz);
-	glVertex3f( 32768+vx, vz, -32768+vy);
+	gl_Batch.TexCoord(-512.f, 0);
+	gl_Batch.Vertex( 32768+vx, z, -32768+vy);
+	gl_Batch.TexCoord(-512.f, tz);
+	gl_Batch.Vertex( 32768+vx, vz, -32768+vy);
 
-	glTexCoord2f(512.f, 0);
-	glVertex3f(-32768+vx, z, -32768+vy);
-	glTexCoord2f(512.f, tz);
-	glVertex3f(-32768+vx, vz, -32768+vy);
+	gl_Batch.TexCoord(512.f, 0);
+	gl_Batch.Vertex(-32768+vx, z, -32768+vy);
+	gl_Batch.TexCoord(512.f, tz);
+	gl_Batch.Vertex(-32768+vx, vz, -32768+vy);
 
-	glEnd();
+	gl_Batch.EndPrimitive();
 
 	if (pushed)
 	{

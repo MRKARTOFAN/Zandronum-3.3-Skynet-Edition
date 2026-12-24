@@ -281,30 +281,30 @@ bool OpenGLFrameBuffer::Wiper_Crossfade::Run(int ticks, OpenGLFrameBuffer *fb)
 	gl_RenderState.EnableAlphaTest(false);
 	gl_RenderState.Apply();
 	fb->wipestartscreen->Bind(0, CM_DEFAULT);
-	glColor4f(1.f, 1.f, 1.f, 1.f);
-	glBegin(GL_TRIANGLE_STRIP);
-	glTexCoord2f(0, vb);
-	glVertex2i(0, 0);
-	glTexCoord2f(0, 0);
-	glVertex2i(0, fb->Height);
-	glTexCoord2f(ur, vb);
-	glVertex2i(fb->Width, 0);
-	glTexCoord2f(ur, 0);
-	glVertex2i(fb->Width, fb->Height);
-	glEnd();
+	gl_Batch.Color(1.f, 1.f, 1.f, 1.f);
+	gl_Batch.BeginPrimitive(GL_TRIANGLE_STRIP);
+	gl_Batch.TexCoord(0, vb);
+	gl_Batch.Vertex(0, 0);
+	gl_Batch.TexCoord(0, 0);
+	gl_Batch.Vertex(0, fb->Height);
+	gl_Batch.TexCoord(ur, vb);
+	gl_Batch.Vertex(fb->Width, 0);
+	gl_Batch.TexCoord(ur, 0);
+	gl_Batch.Vertex(fb->Width, fb->Height);
+	gl_Batch.EndPrimitive();
 
 	fb->wipeendscreen->Bind(0, CM_DEFAULT);
-	glColor4f(1.f, 1.f, 1.f, clamp(Clock/32.f, 0.f, 1.f));
-	glBegin(GL_TRIANGLE_STRIP);
-	glTexCoord2f(0, vb);
-	glVertex2i(0, 0);
-	glTexCoord2f(0, 0);
-	glVertex2i(0, fb->Height);
-	glTexCoord2f(ur, vb);
-	glVertex2i(fb->Width, 0);
-	glTexCoord2f(ur, 0);
-	glVertex2i(fb->Width, fb->Height);
-	glEnd();
+	gl_Batch.Color(1.f, 1.f, 1.f, clamp(Clock/32.f, 0.f, 1.f));
+	gl_Batch.BeginPrimitive(GL_TRIANGLE_STRIP);
+	gl_Batch.TexCoord(0, vb);
+	gl_Batch.Vertex(0, 0);
+	gl_Batch.TexCoord(0, 0);
+	gl_Batch.Vertex(0, fb->Height);
+	gl_Batch.TexCoord(ur, vb);
+	gl_Batch.Vertex(fb->Width, 0);
+	gl_Batch.TexCoord(ur, 0);
+	gl_Batch.Vertex(fb->Width, fb->Height);
+	gl_Batch.EndPrimitive();
 	gl_RenderState.EnableAlphaTest(true);
 	gl_RenderState.SetTextureMode(TM_MODULATE);
 
@@ -348,17 +348,17 @@ bool OpenGLFrameBuffer::Wiper_Melt::Run(int ticks, OpenGLFrameBuffer *fb)
 	gl_RenderState.SetTextureMode(TM_OPAQUE);
 	gl_RenderState.Apply();
 	fb->wipeendscreen->Bind(0, CM_DEFAULT);
-	glColor4f(1.f, 1.f, 1.f, 1.f);
-	glBegin(GL_TRIANGLE_STRIP);
-	glTexCoord2f(0, vb);
-	glVertex2i(0, 0);
-	glTexCoord2f(0, 0);
-	glVertex2i(0, fb->Height);
-	glTexCoord2f(ur, vb);
-	glVertex2i(fb->Width, 0);
-	glTexCoord2f(ur, 0);
-	glVertex2i(fb->Width, fb->Height);
-	glEnd();
+	gl_Batch.Color(1.f, 1.f, 1.f, 1.f);
+	gl_Batch.BeginPrimitive(GL_TRIANGLE_STRIP);
+	gl_Batch.TexCoord(0, vb);
+	gl_Batch.Vertex(0, 0);
+	gl_Batch.TexCoord(0, 0);
+	gl_Batch.Vertex(0, fb->Height);
+	gl_Batch.TexCoord(ur, vb);
+	gl_Batch.Vertex(fb->Width, 0);
+	gl_Batch.TexCoord(ur, 0);
+	gl_Batch.Vertex(fb->Width, fb->Height);
+	gl_Batch.EndPrimitive();
 
 	int i, dy;
 	bool done = false;
@@ -398,17 +398,17 @@ bool OpenGLFrameBuffer::Wiper_Melt::Run(int ticks, OpenGLFrameBuffer *fb)
 					float th = (float)FHardwareTexture::GetTexDimension(fb->Height);
 					rect.bottom = fb->Height - rect.bottom;
 					rect.top = fb->Height - rect.top;
-					glColor4f(1.f, 1.f, 1.f, 1.f);
-					glBegin(GL_TRIANGLE_STRIP);
-					glTexCoord2f(rect.left / tw, rect.top / th);
-					glVertex2i(rect.left, rect.bottom);
-					glTexCoord2f(rect.left / tw, rect.bottom / th);
-					glVertex2i(rect.left, rect.top);
-					glTexCoord2f(rect.right / tw, rect.top / th);
-					glVertex2i(rect.right, rect.bottom);
-					glTexCoord2f(rect.right / tw, rect.bottom / th);
-					glVertex2i(rect.right, rect.top);
-					glEnd();
+					gl_Batch.Color(1.f, 1.f, 1.f, 1.f);
+					gl_Batch.BeginPrimitive(GL_TRIANGLE_STRIP);
+					gl_Batch.TexCoord(rect.left / tw, rect.top / th);
+					gl_Batch.Vertex(rect.left, rect.bottom);
+					gl_Batch.TexCoord(rect.left / tw, rect.bottom / th);
+					gl_Batch.Vertex(rect.left, rect.top);
+					gl_Batch.TexCoord(rect.right / tw, rect.top / th);
+					gl_Batch.Vertex(rect.right, rect.bottom);
+					gl_Batch.TexCoord(rect.right / tw, rect.bottom / th);
+					gl_Batch.Vertex(rect.right, rect.top);
+					gl_Batch.EndPrimitive();
 				}
 			}
 		}
@@ -493,17 +493,17 @@ bool OpenGLFrameBuffer::Wiper_Burn::Run(int ticks, OpenGLFrameBuffer *fb)
 	gl_RenderState.EnableAlphaTest(false);
 	gl_RenderState.Apply();
 	fb->wipestartscreen->Bind(0, CM_DEFAULT);
-	glColor4f(1.f, 1.f, 1.f, 1.f);
-	glBegin(GL_TRIANGLE_STRIP);
-	glTexCoord2f(0, vb);
-	glVertex2i(0, 0);
-	glTexCoord2f(0, 0);
-	glVertex2i(0, fb->Height);
-	glTexCoord2f(ur, vb);
-	glVertex2i(fb->Width, 0);
-	glTexCoord2f(ur, 0);
-	glVertex2i(fb->Width, fb->Height);
-	glEnd();
+	gl_Batch.Color(1.f, 1.f, 1.f, 1.f);
+	gl_Batch.BeginPrimitive(GL_TRIANGLE_STRIP);
+	gl_Batch.TexCoord(0, vb);
+	gl_Batch.Vertex(0, 0);
+	gl_Batch.TexCoord(0, 0);
+	gl_Batch.Vertex(0, fb->Height);
+	gl_Batch.TexCoord(ur, vb);
+	gl_Batch.Vertex(fb->Width, 0);
+	gl_Batch.TexCoord(ur, 0);
+	gl_Batch.Vertex(fb->Width, fb->Height);
+	gl_Batch.EndPrimitive();
 
 	gl_RenderState.SetTextureMode(TM_MODULATE);
 	gl_RenderState.Apply(true);
@@ -522,7 +522,7 @@ bool OpenGLFrameBuffer::Wiper_Burn::Run(int ticks, OpenGLFrameBuffer *fb)
 	glActiveTexture(GL_TEXTURE0);
 
 	// Burn the new screen on top of it.
-	glColor4f(1.f, 1.f, 1.f, 1.f);
+	gl_Batch.Color(1.f, 1.f, 1.f, 1.f);
 	fb->wipeendscreen->Bind(1, CM_DEFAULT);
 	//BurnTexture->Bind(0, CM_DEFAULT);
 
@@ -533,20 +533,21 @@ bool OpenGLFrameBuffer::Wiper_Burn::Run(int ticks, OpenGLFrameBuffer *fb)
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
 
-	glBegin(GL_TRIANGLE_STRIP);
+	// [Karto] With glTexCoord for the first texture, AMD's driver gets the second one's coordinates wrong.
+	gl_Batch.BeginPrimitive(GL_TRIANGLE_STRIP);
 	glMultiTexCoord2f(GL_TEXTURE0, 0, 0);
 	glMultiTexCoord2f(GL_TEXTURE1, 0, vb);
-	glVertex2i(0, 0);
+	gl_Batch.Vertex(0, 0);
 	glMultiTexCoord2f(GL_TEXTURE0, 0, 1);
 	glMultiTexCoord2f(GL_TEXTURE1, 0, 0);
-	glVertex2i(0, fb->Height);
+	gl_Batch.Vertex(0, fb->Height);
 	glMultiTexCoord2f(GL_TEXTURE0, 1, 0);
 	glMultiTexCoord2f(GL_TEXTURE1, ur, vb);
-	glVertex2i(fb->Width, 0);
+	gl_Batch.Vertex(fb->Width, 0);
 	glMultiTexCoord2f(GL_TEXTURE0, 1, 1);
 	glMultiTexCoord2f(GL_TEXTURE1, ur, 0);
-	glVertex2i(fb->Width, fb->Height);
-	glEnd();
+	gl_Batch.Vertex(fb->Width, fb->Height);
+	gl_Batch.EndPrimitive();
 
 	glActiveTexture(GL_TEXTURE1);
 	glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);

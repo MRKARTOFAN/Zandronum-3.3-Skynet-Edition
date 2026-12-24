@@ -393,7 +393,7 @@ public:
 	}
 	void LightIndex(float index);
 
-	// Primitives. type can be GL_TRIANGLE_FAN or GL_TRIANGLE_STRIP.
+	// Primitives. type can be GL_TRIANGLE_FAN or GL_TRIANGLE_STRIP. Between End and Begin it can be any type.
 	void BeginPrimitive(int type);
 
 	void TexCoord(float u, float v)
@@ -403,7 +403,7 @@ public:
 		if (!mActive) glTexCoord2f(u, v);
 	}
 
-	void Vertex(float x, float z, float y)
+	void Vertex(float x, float z, float y = 0)
 	{
 		if (!mActive)
 		{
