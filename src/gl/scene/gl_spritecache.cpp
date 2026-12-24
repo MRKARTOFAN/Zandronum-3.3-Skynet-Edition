@@ -35,9 +35,8 @@ FSpriteCache::FSpriteCache()
 	mSerial = 1;
 	mView = mDrawSerial = 0;
 	mActive = mOnCard = false;
-	mCardRecords = NULL;
-	mCardUsed = mCardSize = mNumCardSprites = mRunStart = 0;
-	mCurrentClass = -1;
+	mCardRecords = mCardOthers = NULL;
+	mCardUsed = mCardSize = mNumCardOthers = mNumCardSprites = mRunStart = mCardState = 0;
 }
 
 //==========================================================================
@@ -96,7 +95,7 @@ int FSpriteCache::GetClass(const GLSprite *sprite, int mode)
 void FSpriteCache::ClassIsSet(int renderclass)
 {
 	mClasses[renderclass].drawserial = mDrawSerial;
-	mClasses[renderclass].flushcount = gl_Batch.FlushCount();
+	mClasses[renderclass].flushcount = State();
 }
 
 //==========================================================================
@@ -236,26 +235,30 @@ void FSpriteCache::GetSprite(const FSpritePick &pick, GLSprite &sprite) const
 	sprite.cacheable = false;
 }
 
-void FSpriteCache::BeginDraw(unsigned maxpicks)
+void FSpriteCache::BeginDraw(unsigned maxpicks, unsigned maxothers)
 {
 	mDrawSerial++;
 	mOnCard = gl.vulkan && maxpicks > 0 && gl_State.mBits < STB_CLIPPLANE0;
-	mCurrentClass = -1;
-	mNumCardSprites = mRunStart = 0;
+	mNumCardSprites = mRunStart = mNumCardOthers = 0;
 	if (!mOnCard) return;
 
 	const unsigned size = mRecords.Size();
-	if (size > mCardSize)
+	if (size > mCardSize || !vk->SpriteRecordsFit(maxothers * sizeof(FSpriteRecord)))
 	{
+		// [Karto] A draw can only use one buffer.
 		mCardSize = MAX(size * 2, 1024u);
 		mCardUsed = 0;
-		mCardRecords = (FSpriteRecord *)vk->NewSpriteRecords(mCardSize * sizeof(FSpriteRecord), mCardBase);
+		mCardRecords = (FSpriteRecord *)vk->NewSpriteRecords((mCardSize + maxothers) * sizeof(FSpriteRecord), mCardBase);
+		mCardOthers = mCardRecords + mCardSize;
+		mCardOtherBase = mCardBase + mCardSize * int(sizeof(FSpriteRecord) / 16);
 	}
+	else mCardOthers = (FSpriteRecord *)vk->NewSpriteRecords(maxothers * sizeof(FSpriteRecord), mCardOtherBase);
 	if (size > mCardUsed) memcpy(mCardRecords + mCardUsed, &mRecords[mCardUsed], (size - mCardUsed) * sizeof(FSpriteRecord));
 	mCardUsed = size;
-	mCardSprites = vk->NewSprites(maxpicks);
+	mCardSprites = vk->NewSprites(maxpicks + maxothers);
 	vk->mParams.viewvector[0] = mViewVector[0];
 	vk->mParams.viewvector[1] = mViewVector[1];
+	UpdateState();
 }
 
 // [Karto] Must be called before anything else is drawn.
@@ -267,36 +270,61 @@ void FSpriteCache::EndRun()
 		batch_drawcalls++;
 	}
 	mRunStart = mNumCardSprites;
-	mCurrentClass = -1;
+}
+
+void FSpriteCache::EndDraw()
+{
+	EndRun();
+	mDrawSerial++;
+	mOnCard = false;
+}
+
+void FSpriteCache::UpdateState()
+{
+	if (mOnCard) mCardState = vk->DrawState();
+}
+
+void FSpriteCache::DrawNormally(GLSprite &sprite)
+{
+	EndRun();
+	sprite.Draw(GLPASS_TRANSLUCENT);
+	if (!mOnCard) return;
+	gl_Batch.Flush();
+	UpdateState();
+}
+
+void FSpriteCache::AddToCard(float x, float y, int record)
+{
+	FVkSprite &sprite = mCardSprites[mNumCardSprites++];
+	sprite.x = x;
+	sprite.y = y;
+	sprite.record = record;
+}
+
+// [Karto] For sprites that can't be kept, like missiles. In a fight there are too many of them to stop for each.
+bool FSpriteCache::DrawOnCard(const GLSprite *sprite, float ul, float ur, float vt, float vb)
+{
+	if (!mOnCard) return false;
+	const FSpriteRecord record = { sprite->leftfac, sprite->rightfac, sprite->z1, sprite->z2, ul, ur, vt, vb, gl_Batch.CurrentAttributes(), 0 };
+	mCardOthers[mNumCardOthers] = record;
+	AddToCard(sprite->x, sprite->y, mCardOtherBase + mNumCardOthers++ * int(sizeof(FSpriteRecord) / 16));
+	return true;
 }
 
 void FSpriteCache::Draw(const FSpritePick &pick)
 {
 	const FSpriteRecord &r = mRecords[pick.record];
-	if (mOnCard)
-	{
-		if (r.renderclass != mCurrentClass)
-		{
-			EndRun();
-			GLSprite sprite;
-			GetSprite(pick, sprite);
-			sprite.Draw(GLPASS_TRANSLUCENT);
-			gl_Batch.Flush();
-			mCurrentClass = r.renderclass;
-			return;
-		}
-		FVkSprite &sprite = mCardSprites[mNumCardSprites++];
-		sprite.x = pick.x;
-		sprite.y = pick.y;
-		sprite.record = mCardBase + pick.record * int(sizeof(FSpriteRecord) / 16);
-		return;
-	}
 	const FRenderClass &c = mClasses[r.renderclass];
-	if (c.drawserial != mDrawSerial || c.flushcount != gl_Batch.FlushCount())
+	if (c.drawserial != mDrawSerial || c.flushcount != State())
 	{
 		GLSprite sprite;
 		GetSprite(pick, sprite);
-		sprite.Draw(GLPASS_TRANSLUCENT);
+		DrawNormally(sprite);
+		return;
+	}
+	if (mOnCard)
+	{
+		AddToCard(pick.x, pick.y, mCardBase + pick.record * int(sizeof(FSpriteRecord) / 16));
 		return;
 	}
 	const float x1 = pick.x - mViewVector[1] * r.leftfac, x2 = pick.x - mViewVector[1] * r.rightfac;

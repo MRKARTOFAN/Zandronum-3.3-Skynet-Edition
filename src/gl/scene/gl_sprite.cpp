@@ -218,6 +218,14 @@ struct FSpriteRun
 	BYTE styleflags;
 	bool fullbright, colorblending;
 	float threshold, mode;
+
+	// [Karto] What was drawn with this one, without and with a brightmap. Other images on the same page look the same to the card.
+	struct FLook
+	{
+		bool known, nobright;
+		signed char bright;
+		int page;
+	} looks[2];
 };
 
 struct FSpriteRunTexture
@@ -287,9 +295,10 @@ void GLSprite::AddToRuns(const FSpriteAtlasEntry &atlas, float threshold, float 
 		return;
 	}
 
-	if (SpriteRunFlushCount != gl_Batch.FlushCount())
+	gl_SpriteCache.UpdateState();
+	if (SpriteRunFlushCount != gl_SpriteCache.State())
 	{
-		SpriteRunFlushCount = gl_Batch.FlushCount();
+		SpriteRunFlushCount = gl_SpriteCache.State();
 		BeginRuns();
 	}
 	int i = FindSpriteRun(this);
@@ -307,6 +316,8 @@ void GLSprite::AddToRuns(const FSpriteAtlasEntry &atlas, float threshold, float 
 	const unsigned int serial = SpriteRuns[i].serial;
 	const int renderclass = gl_SpriteCache.IsActive() ? gl_SpriteCache.GetClass(this, PremultipliedTextureMode()) : -1;
 	if (renderclass >= 0) gl_SpriteCache.ClassIsSet(renderclass);
+	const FSpriteRun::FLook look = { true, nobright, atlas.bright, atlas.page };
+	SpriteRuns[i].looks[gltexture->HasBrightmapShader()] = look;
 	const FSpriteRunTexture texture = { serial, gltexture, translation, atlas.u0, atlas.v0, atlas.su, atlas.sv, nobright, renderclass };
 	GetSpriteRunTexture(serial, gltexture, translation) = texture;
 	SpriteRunFog[i][foglevel].serial = serial;
@@ -323,12 +334,20 @@ void GLSprite::AddToRuns(const FSpriteAtlasEntry &atlas, float threshold, float 
 bool GLSprite::DrawInRun()
 {
 	if (actor == NULL || modelframe != NULL || gltexture == NULL) return false;
-	if (SpriteRunFlushCount != gl_Batch.FlushCount()) return false;
+	if (SpriteRunFlushCount != gl_SpriteCache.State() || (gl_SpriteCache.OnCard() && UsesXYBillboard())) return false;
 	const int i = FindSpriteRun(this);
 	if (i < 0) return false;
 	const FSpriteRun &run = SpriteRuns[i];
-	const FSpriteRunTexture &texture = GetSpriteRunTexture(run.serial, gltexture, translation);
-	if (texture.serial != run.serial || texture.texture != gltexture || texture.translation != translation) return false;
+	FSpriteRunTexture &texture = GetSpriteRunTexture(run.serial, gltexture, translation);
+	if (texture.serial != run.serial || texture.texture != gltexture || texture.translation != translation)
+	{
+		const FSpriteRun::FLook &look = run.looks[gltexture->HasBrightmapShader()];
+		FSpriteAtlasEntry atlas;
+		if (!look.known || !gltexture->FindInSpriteAtlas(Colormap.colormap, translation, OverrideShader, atlas) || atlas.page != look.page || atlas.bright != look.bright) return false;
+		const int renderclass = gl_SpriteCache.IsActive() ? gl_SpriteCache.GetClass(this, PremultipliedTextureMode()) : -1;
+		const FSpriteRunTexture newtexture = { run.serial, gltexture, translation, atlas.u0, atlas.v0, atlas.su, atlas.sv, look.nobright, renderclass };
+		texture = newtexture;
+	}
 
 	const int rel = getExtraLight();
 	BYTE light = lightlevel;
@@ -350,7 +369,7 @@ bool GLSprite::DrawInRun()
 	gl_Batch.GlowDistance(run.threshold, texture.nobright ? run.mode + 4.f : run.mode);
 	const float aul = texture.u0 + ul * texture.su, aur = texture.u0 + ur * texture.su, avt = texture.v0 + vt * texture.sv, avb = texture.v0 + vb * texture.sv;
 	if (cacheable) gl_SpriteCache.Store(this, texture.renderclass, aul, aur, avt, avb);
-	gl_Batch.AddQuad(corners, aul, aur, avt, avb, gl_Batch.CurrentAttributes());
+	if (!gl_SpriteCache.DrawOnCard(this, aul, aur, avt, avb)) gl_Batch.AddQuad(corners, aul, aur, avt, avb, gl_Batch.CurrentAttributes());
 	gl_Batch.RestoreBlend();
 	return true;
 }

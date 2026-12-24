@@ -174,6 +174,14 @@ struct FVkShader
 //==========================================================================
 //==========================================================================
 
+struct FVkDrawState
+{
+	uint64_t key;
+	FVkParams params;
+	unsigned int bound[FVulkanRenderer::TEXTURE_UNITS];
+	unsigned int matrix;
+};
+
 struct FVkImpl
 {
 	std::shared_ptr<VulkanInstance> instance;
@@ -251,6 +259,8 @@ struct FVkImpl
 	int blendsrc, blenddst, blendeq, alphafunc;
 
 	uint64_t lastkey;
+	FVkDrawState drawstate;
+	unsigned int drawstates;
 	VkPipeline lastpipeline;
 	VkBuffer lastvertices, lastindices;
 	VkDescriptorSet lastsets[2 + FVulkanRenderer::TEXTURE_UNITS];
@@ -375,6 +385,8 @@ void FVkImpl::Init(void *window, int w, int h, bool debug)
 	uploadused = commandsused = inpass = false;
 	current.serial = 0;
 	framecount = 0;
+	memset(&drawstate, 0, sizeof(drawstate));
+	drawstates = 0;
 	presentpass = VK_NULL_HANDLE;
 	presentpipeline = VK_NULL_HANDLE;
 	presentformat = VK_FORMAT_UNDEFINED;
@@ -1461,6 +1473,11 @@ char *FVulkanRenderer::NewSpriteRecords(unsigned int size, int &base)
 	return d->records.current->map + pos;
 }
 
+bool FVulkanRenderer::SpriteRecordsFit(unsigned int size) const
+{
+	return d->records.current != NULL && d->records.pos + size + 16 <= d->records.current->size;
+}
+
 FVkSprite *FVulkanRenderer::NewSprites(unsigned int count)
 {
 	d->instancepos = d->Allocate(d->instances, VkDeviceSize(count) * sizeof(FVkSprite), sizeof(FVkSprite));
@@ -1862,6 +1879,22 @@ void FVulkanRenderer::Draw(int primtype, unsigned int vertexbuffer, unsigned int
 		vkCmdBindIndexBuffer(cmd, indices, 0, VK_INDEX_TYPE_UINT32);
 	}
 	for (unsigned int i = 0; i < ranges; i++) vkCmdDrawIndexed(cmd, counts[i], 1, uint32_t(size_t(offsets[i]) / sizeof(uint32_t)), 0, 0);
+}
+
+unsigned int FVulkanRenderer::DrawState()
+{
+	FVkDrawState state;
+	memset(&state, 0, sizeof(state));
+	state.key = d->PipelineKey(GL_TRIANGLES);
+	state.params = mParams;
+	state.matrix = gl_State.mMatrixChange;
+	memcpy(state.bound, d->bound, sizeof(state.bound));
+	if (memcmp(&state, &d->drawstate, sizeof(state)) != 0)
+	{
+		d->drawstate = state;
+		d->drawstates++;
+	}
+	return d->drawstates;
 }
 
 void FVulkanRenderer::DrawSprites(unsigned int first, unsigned int count)

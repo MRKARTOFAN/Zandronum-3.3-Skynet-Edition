@@ -989,6 +989,13 @@ bool FMaterial::BindSpriteAtlas(int cm, int translation, int overrideshader, FSp
 //
 //===========================================================================
 
+bool FMaterial::FindInSpriteAtlas(int cm, int translation, int overrideshader, FSpriteAtlasEntry &entry) const
+{
+	if (!SpriteAtlasUsable(cm, overrideshader)) return false;
+	translation = translation <= 0 ? -translation : GLTranslationPalette::GetInternalTranslation(translation);
+	return gl_SpriteAtlas.Find(mBaseLayer, translation, entry);
+}
+
 int FMaterial::GetSpriteAtlasPage(int cm, int translation)
 {
 	if (!SpriteAtlasUsable(cm, 0)) return -1;

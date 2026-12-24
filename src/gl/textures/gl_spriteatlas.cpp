@@ -443,6 +443,25 @@ bool FSpriteAtlas::GetBright(FGLTexture *tex, int translation, FGLTexture *brigh
 //
 //==========================================================================
 
+bool FSpriteAtlas::Find(FGLTexture *tex, int translation, FSpriteAtlasEntry &entry) const
+{
+	if (mResetPending) return false;
+	int index;
+	if (translation == 0)
+	{
+		if (tex->mAtlasGen != mGeneration) return false;
+		index = tex->mAtlasIndex;
+	}
+	else
+	{
+		auto it = mTranslated.find(FKey{ tex, translation });
+		if (it == mTranslated.end()) return false;
+		index = it->second;
+	}
+	entry = mEntries[index];
+	return entry.page >= 0;
+}
+
 void FSpriteAtlas::Bind(int page, bool bright)
 {
 	FHardwareTexture::BindRaw(0, mPages[page].texture);

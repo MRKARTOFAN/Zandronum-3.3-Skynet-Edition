@@ -169,6 +169,8 @@ public:
 	void BindPatch(int cm, int translation = 0, int overrideshader = 0);
 	bool BindSpriteAtlas(int cm, int translation, int overrideshader, FSpriteAtlasEntry &entry, bool *nobright = NULL);
 	int GetSpriteAtlasPage(int cm, int translation);
+	bool HasBrightmapShader() const { return mShaderIndex == 3; }
+	bool FindInSpriteAtlas(int cm, int translation, int overrideshader, FSpriteAtlasEntry &entry) const;
 
 	unsigned char * CreateTexBuffer(int cm, int translation, int & w, int & h, bool expand = false, bool allowhires=true) const
 	{

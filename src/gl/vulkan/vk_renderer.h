@@ -94,8 +94,11 @@ public:
 	void Draw(int primtype, unsigned int vertexbuffer, unsigned int indexbuffer, const int *counts, const void *const *offsets, unsigned int ranges);
 
 	char *NewSpriteRecords(unsigned int size, int &base);
+	bool SpriteRecordsFit(unsigned int size) const;
 	FVkSprite *NewSprites(unsigned int count);
 	void DrawSprites(unsigned int first, unsigned int count);
+	// [Karto] Changes when the next draw would need other settings than at the last call.
+	unsigned int DrawState();
 
 	unsigned int GenQuery();
 	void BeginQuery(unsigned int id);

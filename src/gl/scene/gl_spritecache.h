@@ -64,13 +64,14 @@ class FSpriteCache
 
 	bool mOnCard;
 	FSpriteRecord *mCardRecords;
-	unsigned mCardUsed, mCardSize;
-	int mCardBase;
+	FSpriteRecord *mCardOthers;		// for this frame only
+	unsigned mCardUsed, mCardSize, mNumCardOthers;
+	int mCardBase, mCardOtherBase;
 	FVkSprite *mCardSprites;
-	unsigned mNumCardSprites, mRunStart;
-	int mCurrentClass;
+	unsigned mNumCardSprites, mRunStart, mCardState;
 
 	void MakeEntries(FSectorEntries &se, sector_t *sector);
+	void AddToCard(float x, float y, int record);
 
 public:
 	FSpriteCache();
@@ -91,8 +92,14 @@ public:
 	void ClassIsSet(int renderclass);
 	void Store(const GLSprite *sprite, int renderclass, float ul, float ur, float vt, float vb);
 
-	void BeginDraw(unsigned maxpicks);
+	void BeginDraw(unsigned maxpicks, unsigned maxothers);
 	void EndRun();
+	void EndDraw();
+	unsigned State() const { return mOnCard ? mCardState : gl_Batch.FlushCount(); }
+	void UpdateState();
+	bool OnCard() const { return mOnCard; }
+	void DrawNormally(GLSprite &sprite);
+	bool DrawOnCard(const GLSprite *sprite, float ul, float ur, float vt, float vb);
 	int RenderClass(const FSpritePick &pick) const { return mRecords[pick.record].renderclass; }
 	void GetSprite(const FSpritePick &pick, GLSprite &sprite) const;
 	void Draw(const FSpritePick &pick);

@@ -977,25 +977,17 @@ bool GLDrawList::DrawPicks()
 
 	RenderSprite.Clock();
 	GLSprite::BeginRuns();
-	gl_SpriteCache.BeginDraw(picks.Size());
+	gl_SpriteCache.BeginDraw(picks.Size(), sprites.Size());
 	for (unsigned int i = 0; i < n; i++)
 	{
 		const unsigned int item = result[i].item;
-		if (item < picks.Size())
-		{
-			// [Karto] The last one leaves the render state behind as if all had been drawn normally.
-			if (i + 1 == n)
-			{
-				gl_SpriteCache.EndRun();
-				gl_SpriteCache.BeginDraw(0);
-			}
-			gl_SpriteCache.Draw(picks[item]);
-		}
+		// [Karto] The last one leaves the render state behind as if all had been drawn normally.
+		if (i + 1 == n) gl_SpriteCache.EndDraw();
+		if (item < picks.Size()) gl_SpriteCache.Draw(picks[item]);
 		else
 		{
 			GLSprite &sprite = sprites[item - picks.Size()];
-			gl_SpriteCache.EndRun();
-			if (i + 1 == n || !sprite.DrawInRun()) sprite.Draw(GLPASS_TRANSLUCENT);
+			if (i + 1 == n || !sprite.DrawInRun()) gl_SpriteCache.DrawNormally(sprite);
 		}
 	}
 	RenderSprite.Unclock();
