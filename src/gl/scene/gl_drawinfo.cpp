@@ -894,6 +894,29 @@ void GLDrawList::DrawSorted()
 
 //==========================================================================
 //
+// The list is sorted by texture, so the next item is rarely close in memory.
+//
+//==========================================================================
+void GLDrawList::PrefetchItem(const GLDrawItem &item)
+{
+	const char *data;
+	size_t size;
+	if (item.rendertype == GLDIT_WALL)
+	{
+		data = (const char *)&walls[item.index];
+		size = sizeof(GLWall);
+	}
+	else if (item.rendertype == GLDIT_FLAT)
+	{
+		data = (const char *)&flats[item.index];
+		size = sizeof(GLFlat);
+	}
+	else return;
+	for (size_t line = 0; line < size; line += 64) PREFETCH(data + line);
+}
+
+//==========================================================================
+//
 //
 //
 //==========================================================================
@@ -904,6 +927,8 @@ void GLDrawList::Draw(int pass)
 	gl_Batch.Begin();
 	for(unsigned i=0;i<drawitems.Size();i++)
 	{
+		if (i + 6 < drawitems.Size()) PrefetchItem(drawitems[i + 6]);
+		if (i + 3 < drawitems.Size() && drawitems[i + 3].rendertype == GLDIT_WALL) walls[drawitems[i + 3].index].PrefetchSlot();
 		DoDraw(pass, i);
 	}
 	gl_Batch.End();

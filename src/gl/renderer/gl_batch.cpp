@@ -701,10 +701,20 @@ void FRenderBatch::QueueStaticRange(unsigned int ifirst, unsigned int icount)
 //
 //==========================================================================
 
+static inline unsigned int WallSlotHash(unsigned int id, unsigned int piece)
+{
+	return ((id + piece * 0x85EBCA77u) * 0x9E3779B1u) >> 8;
+}
+
+void FRenderBatch::PrefetchStatic(unsigned int id) const
+{
+	if (mWallSlots.Size() != 0) PREFETCH(&mWallSlots[WallSlotHash(id, 0) & (mWallSlots.Size() - 1)]);
+}
+
 FBatchWallSlot *FRenderBatch::FindWallSlot(unsigned int id, unsigned int piece)
 {
 	const unsigned int mask = mWallSlots.Size() - 1;
-	unsigned int i = ((id + piece * 0x85EBCA77u) * 0x9E3779B1u) >> 8 & mask;
+	unsigned int i = WallSlotHash(id, piece) & mask;
 	while (true)
 	{
 		FBatchWallSlot &slot = mWallSlots[i];

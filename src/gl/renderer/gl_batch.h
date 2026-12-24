@@ -369,6 +369,7 @@ public:
 	// the same as last time, it's drawn from the static buffer instead. id must
 	// be the same for the same wall every frame and must not be 0.
 	void MarkStaticPrimitive();
+	void PrefetchStatic(unsigned int id) const;
 	void EndStaticPrimitive(unsigned int id);
 
 	// Vertex attributes
