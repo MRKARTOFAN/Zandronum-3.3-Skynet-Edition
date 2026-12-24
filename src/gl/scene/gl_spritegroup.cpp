@@ -228,6 +228,7 @@ void FSpriteGrouper::Reorder(TArray<int> &items, const TArray<GLSprite> &sprites
 	int breaks = 0;
 	for (unsigned int i = 0; i < items.Size(); i++)
 	{
+		if (i + 6 < items.Size()) sprites[items[i + 6]].Prefetch();
 		mStyles[i] = sprites[items[i]].PremultipliedTextureMode();
 		mTextures[i] = GetTexture(&sprites[items[i]], mStyles[i]);
 		if (i > 0 && !IsCompatible(&sprites[items[i - 1]], mTextures[i - 1], mStyles[i - 1], &sprites[items[i]], mTextures[i], mStyles[i])) breaks++;

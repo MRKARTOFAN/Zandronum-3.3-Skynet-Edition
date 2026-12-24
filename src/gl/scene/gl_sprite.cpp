@@ -767,7 +767,16 @@ void GLSprite::Process(AActor* thing,sector_t * sector)
 	if (thing==GLRenderer->mViewActor) return;
 
 	// Don't waste time projecting sprites that are definitely not visible.
-	if (thing == NULL || thing->sprite == 0 || !thing->IsVisibleToPlayer())
+	if (thing == NULL) return;
+	// [Karto] In a crowd most of the time in here was spent waiting for the things to come from the memory.
+	if (thing->snext != NULL)
+	{
+		const char *next = (const char *)thing->snext;
+		for (size_t line = myoffsetof(AActor, x) & ~63; line <= myoffsetof(AActor, frame); line += 64) PREFETCH(next + line);
+		PREFETCH(next + myoffsetof(AActor, scaleX));
+		PREFETCH(next + myoffsetof(AActor, Translation));
+	}
+	if (thing->sprite == 0 || !thing->IsVisibleToPlayer())
 	{
 		return;
 	}

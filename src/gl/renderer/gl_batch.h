@@ -154,15 +154,23 @@ struct FBatchStaticUpload
 	unsigned int dest, count;	// where it goes, in vertices or indices
 };
 
-struct FBatchVertex
+struct FBatchPosition
 {
 	float x, z, y;			// same order as in FFlatVertex
 	float u, v;
+};
+
+struct FBatchAttributes
+{
 	float color[4];
 	float fogparams[3];
 	float lightlevel;
 	float glowdist[2];
 	float lightindex;		// entry in the light buffer, -1 for no lights
+};
+
+struct FBatchVertex : public FBatchPosition, public FBatchAttributes
+{
 };
 
 class FRenderBatch
@@ -271,6 +279,17 @@ class FRenderBatch
 	FBlendState mAppliedBlend;		// the state that the driver knows about
 	FBlendState mSavedBlend;
 	float mSavedGlow[2];
+
+	// [Karto] The position doesn't go through mCurrent, because copying it all right after a part was written is slow.
+	void SetVertex(FBatchVertex &vertex, float x, float z, float y, float u, float v)
+	{
+		vertex.x = x;
+		vertex.z = z;
+		vertex.y = y;
+		vertex.u = u;
+		vertex.v = v;
+		static_cast<FBatchAttributes &>(vertex) = mCurrent;
+	}
 
 	void ApplyBlendState();
 	void BindArrays();
@@ -391,10 +410,7 @@ public:
 			return;
 		}
 		if (mVertexCount == mVertices.Size()) GrowVertexArray();
-		mCurrent.x = x;
-		mCurrent.z = z;
-		mCurrent.y = y;
-		mVertices[mVertexCount++] = mCurrent;
+		SetVertex(mVertices[mVertexCount++], x, z, y, mCurrent.u, mCurrent.v);
 	}
 
 	void EndPrimitive();

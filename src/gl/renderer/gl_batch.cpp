@@ -1168,12 +1168,7 @@ void FRenderBatch::AddQuad(const float (&corners)[4][3], float ul, float ur, flo
 	FBatchVertex *vertex = &mVertices[mVertexCount];
 	for (int i = 0; i < 4; i++)
 	{
-		mCurrent.x = corners[i][0];
-		mCurrent.z = corners[i][1];
-		mCurrent.y = corners[i][2];
-		mCurrent.u = (i & 1) ? ur : ul;
-		mCurrent.v = (i & 2) ? vb : vt;
-		vertex[i] = mCurrent;
+		SetVertex(vertex[i], corners[i][0], corners[i][1], corners[i][2], (i & 1) ? ur : ul, (i & 2) ? vb : vt);
 	}
 	mVertexCount += 4;
 	EndPrimitive();

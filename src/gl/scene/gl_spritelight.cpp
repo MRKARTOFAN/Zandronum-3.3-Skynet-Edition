@@ -291,120 +291,55 @@ bool gl_GetSpriteLight(AActor *self, fixed_t x, fixed_t y, fixed_t z, subsector_
 	// [AK] Take care of gl_lights_size and ZADF_FORCE_VIDEO_DEFAULTS.
 	OVERRIDE_LIGHTS_SIZE_IF_NECESSARY
 
-	if (line == NULL)
-	{
-		const FSubsectorSpriteLights &sl = GetSubsectorSpriteLights(subsec, gl_lights_size);
-		bool changed = false;
-		out[0] = out[1] = out[2] = 0;
-		// The lights to look at: all, or with a grid those that reach into the
-		// sprite's cell. Either way in list order, so the sums come out the same.
-		const unsigned *items = NULL;
-		unsigned count = sl.count;
-		if (sl.gw > 0)
-		{
-			const int cx = int((FIXED2FLOAT(x) - sl.x0) / sl.cellsize);
-			const int cy = int((FIXED2FLOAT(y) - sl.y0) / sl.cellsize);
-			const float fx = FIXED2FLOAT(x) - sl.x0, fy = FIXED2FLOAT(y) - sl.y0;
-			if (fx < 0 || fy < 0 || cx >= sl.gw || cy >= sl.gh)
-			{
-				count = 0;	// outside every light's box
-			}
-			else
-			{
-				const unsigned *cells = &SpriteLightCells[sl.cells];
-				const unsigned c = cy * sl.gw + cx;
-				count = cells[c + 1] - cells[c];
-				items = count > 0 ? &SpriteLightCellItems[cells[c]] : NULL;
-			}
-		}
-		const FSpriteLightEntry *first = sl.count > 0 ? &SpriteLightEntries[sl.start] : NULL;
-		for (unsigned i = 0; i < count; i++)
-		{
-			const FSpriteLightEntry *e = items != NULL ? first + items[i] : first + i;
-			if (e->target != NULL && e->target == self) continue;
-			const float dx = FIXED2FLOAT(x - e->x), dy = FIXED2FLOAT(y - e->y), dz = FIXED2FLOAT(z - e->z);
-			// Far out of reach on one axis: the distance below can't be smaller
-			// than the radius (with room to spare for rounding).
-			const float reach = SpriteLightReach(e->radius);
-			if (fabsf(dx) > reach || fabsf(dy) > reach || fabsf(dz) > reach) continue;
-			float dist = FVector3(dx, dy, dz).Length();
-			float radius = e->radius;
-			if (dist < radius)
-			{
-				float frac = 1.0f - (dist / radius);
-				if (frac > 0)
-				{
-					out[0] += e->r * frac;
-					out[1] += e->g * frac;
-					out[2] += e->b * frac;
-					changed = true;
-				}
-			}
-		}
-		DesaturateSpriteLight(desaturation, out);
-		return changed;
-	}
-
-	ADynamicLight *light;
-	float frac, lr, lg, lb;
-	float radius;
+	const FSubsectorSpriteLights &sl = GetSubsectorSpriteLights(subsec, gl_lights_size);
 	bool changed = false;
-	
-	out[0]=out[1]=out[2]=0;
-
-	for(int j=0;j<2;j++)
+	out[0] = out[1] = out[2] = 0;
+	// The lights to look at: all, or with a grid those that reach into the
+	// sprite's cell. Either way in list order, so the sums come out the same.
+	const unsigned *items = NULL;
+	unsigned count = sl.count;
+	if (sl.gw > 0)
 	{
-		// Go through both light lists
-		FLightNode * node = subsec->lighthead[j];
-		while (node)
+		const int cx = int((FIXED2FLOAT(x) - sl.x0) / sl.cellsize);
+		const int cy = int((FIXED2FLOAT(y) - sl.y0) / sl.cellsize);
+		const float fx = FIXED2FLOAT(x) - sl.x0, fy = FIXED2FLOAT(y) - sl.y0;
+		if (fx < 0 || fy < 0 || cx >= sl.gw || cy >= sl.gh)
 		{
-			light=node->lightsource;
-			//if (!light->owned || light->target == NULL || light->target->IsVisibleToPlayer())
-			{
-				if (!(light->flags2&MF2_DORMANT) &&
-					(!(light->flags4&MF4_DONTLIGHTSELF) || light->target != self))
-				{
-					float dist = FVector3(FIXED2FLOAT(x - light->x), FIXED2FLOAT(y - light->y), FIXED2FLOAT(z - light->z)).Length();
-					radius = light->GetRadius() * gl_lights_size;
-
-					if (dist < radius)
-					{
-						frac = 1.0f - (dist / radius);
-
-						if (frac > 0)
-						{
-							if (line != NULL)
-							{
-								if (P_PointOnLineSide(light->x, light->y, line) != side)
-								{
-									node = node->nextLight;
-									continue;
-								}
-							}
-							lr = light->GetRed() / 255.0f * gl_lights_intensity;
-							lg = light->GetGreen() / 255.0f * gl_lights_intensity;
-							lb = light->GetBlue() / 255.0f * gl_lights_intensity;
-							if (light->IsSubtractive())
-							{
-								float bright = FVector3(lr, lg, lb).Length();
-								FVector3 lightColor(lr, lg, lb);
-								lr = (bright - lr) * -1;
-								lg = (bright - lg) * -1;
-								lb = (bright - lb) * -1;
-							}
-
-							out[0] += lr * frac;
-							out[1] += lg * frac;
-							out[2] += lb * frac;
-							changed = true;
-						}
-					}
-				}
-			}
-			node = node->nextLight;
+			count = 0;	// outside every light's box
+		}
+		else
+		{
+			const unsigned *cells = &SpriteLightCells[sl.cells];
+			const unsigned c = cy * sl.gw + cx;
+			count = cells[c + 1] - cells[c];
+			items = count > 0 ? &SpriteLightCellItems[cells[c]] : NULL;
 		}
 	}
-
+	const FSpriteLightEntry *first = sl.count > 0 ? &SpriteLightEntries[sl.start] : NULL;
+	for (unsigned i = 0; i < count; i++)
+	{
+		const FSpriteLightEntry *e = items != NULL ? first + items[i] : first + i;
+		if (e->target != NULL && e->target == self) continue;
+		const float dx = FIXED2FLOAT(x - e->x), dy = FIXED2FLOAT(y - e->y), dz = FIXED2FLOAT(z - e->z);
+		// Far out of reach on one axis: the distance below can't be smaller
+		// than the radius (with room to spare for rounding).
+		const float reach = SpriteLightReach(e->radius);
+		if (fabsf(dx) > reach || fabsf(dy) > reach || fabsf(dz) > reach) continue;
+		if (line != NULL && P_PointOnLineSide(e->x, e->y, line) != side) continue;
+		float dist = FVector3(dx, dy, dz).Length();
+		float radius = e->radius;
+		if (dist < radius)
+		{
+			float frac = 1.0f - (dist / radius);
+			if (frac > 0)
+			{
+				out[0] += e->r * frac;
+				out[1] += e->g * frac;
+				out[2] += e->b * frac;
+				changed = true;
+			}
+		}
+	}
 	DesaturateSpriteLight(desaturation, out);
 	return changed;
 }

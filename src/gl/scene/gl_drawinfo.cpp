@@ -694,7 +694,7 @@ SortNode * GLDrawList::DoSort(SortNode * head)
 {
 	SortNode * node, * sn, * next;
 
-	sn=FindSortPlane(head);
+	sn=flats.Size() > 0? FindSortPlane(head) : NULL;
 	if (sn)
 	{
 		if (sn==head) head=head->next;
@@ -724,7 +724,7 @@ SortNode * GLDrawList::DoSort(SortNode * head)
 	}
 	else
 	{
-		sn=FindSortWall(head);
+		sn=walls.Size() > 0? FindSortWall(head) : NULL;
 		if (sn)
 		{
 			if (sn==head) head=head->next;
