@@ -51,6 +51,7 @@
 
 #include "gl/system/gl_interface.h"
 #include "gl/renderer/gl_renderer.h"
+#include "gl/renderer/gl_pipelinestate.h"
 #include "gl/renderer/gl_renderstate.h"
 #include "gl/system/gl_framebuffer.h"
 #include "gl/textures/gl_translate.h"
@@ -203,11 +204,11 @@ bool OpenGLFrameBuffer::WipeDo(int ticks)
 	
 	gl_RenderState.EnableTexture(true);
 	gl_RenderState.EnableFog(false);
-	glDisable(GL_DEPTH_TEST);
-	glDepthMask(false);
+	gl_State.Disable(GL_DEPTH_TEST);
+	gl_State.DepthMask(false);
 
 	bool done = ScreenWipe->Run(ticks, this);
-	glDepthMask(true);
+	gl_State.DepthMask(true);
 	//DrawLetterbox();
 	return done;
 }
@@ -507,7 +508,7 @@ bool OpenGLFrameBuffer::Wiper_Burn::Run(int ticks, OpenGLFrameBuffer *fb)
 
 	gl_RenderState.SetTextureMode(TM_MODULATE);
 	gl_RenderState.Apply(true);
-	glActiveTexture(GL_TEXTURE1);
+	gl_State.ActiveTexture(1);
 	glEnable(GL_TEXTURE_2D);
 
 	// mask out the alpha channel of the wipeendscreen.
@@ -519,7 +520,7 @@ bool OpenGLFrameBuffer::Wiper_Burn::Run(int ticks, OpenGLFrameBuffer *fb)
 	glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE0_ALPHA, GL_PREVIOUS);
 	glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND0_ALPHA, GL_SRC_ALPHA);
 
-	glActiveTexture(GL_TEXTURE0);
+	gl_State.ActiveTexture(0);
 
 	// Burn the new screen on top of it.
 	gl_Batch.Color(1.f, 1.f, 1.f, 1.f);
@@ -549,10 +550,10 @@ bool OpenGLFrameBuffer::Wiper_Burn::Run(int ticks, OpenGLFrameBuffer *fb)
 	gl_Batch.Vertex(fb->Width, fb->Height);
 	gl_Batch.EndPrimitive();
 
-	glActiveTexture(GL_TEXTURE1);
+	gl_State.ActiveTexture(1);
 	glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
 	glDisable(GL_TEXTURE_2D);
-	glActiveTexture(GL_TEXTURE0);
+	gl_State.ActiveTexture(0);
 
 	// The fire may not always stabilize, so the wipe is forced to end
 	// after an arbitrary maximum time.

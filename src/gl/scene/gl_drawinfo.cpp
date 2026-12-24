@@ -53,6 +53,7 @@
 #include "gl/scene/gl_portal.h"
 #include "gl/dynlights/gl_lightbuffer.h"
 #include "gl/renderer/gl_lightdata.h"
+#include "gl/renderer/gl_pipelinestate.h"
 #include "gl/renderer/gl_renderstate.h"
 #include "gl/textures/gl_material.h"
 #include "gl/utility/gl_clock.h"
@@ -1248,13 +1249,13 @@ void FDrawInfo::SetupFloodStencil(wallseg * ws)
 	int recursion = GLPortal::GetRecursion();
 
 	// Create stencil 
-	glStencilFunc(GL_EQUAL,recursion,~0);		// create stencil
-	glStencilOp(GL_KEEP,GL_KEEP,GL_INCR);		// increment stencil of valid pixels
-	glColorMask(0,0,0,0);						// don't write to the graphics buffer
+	gl_State.StencilFunc(GL_EQUAL, recursion);		// create stencil
+	gl_State.StencilOp(GL_KEEP,GL_KEEP,GL_INCR);		// increment stencil of valid pixels
+	gl_State.ColorMask(false);						// don't write to the graphics buffer
 	gl_RenderState.EnableTexture(false);
 	gl_Batch.Color(1,1,1);
-	glEnable(GL_DEPTH_TEST);
-	glDepthMask(true);
+	gl_State.Enable(GL_DEPTH_TEST);
+	gl_State.DepthMask(true);
 
 	gl_RenderState.Apply();
 	gl_Batch.BeginPrimitive(GL_TRIANGLE_FAN);
@@ -1264,22 +1265,22 @@ void FDrawInfo::SetupFloodStencil(wallseg * ws)
 	gl_Batch.Vertex(ws->x2, ws->z1, ws->y2);
 	gl_Batch.EndPrimitive();
 
-	glStencilFunc(GL_EQUAL,recursion+1,~0);		// draw sky into stencil
-	glStencilOp(GL_KEEP,GL_KEEP,GL_KEEP);		// this stage doesn't modify the stencil
+	gl_State.StencilFunc(GL_EQUAL, recursion+1);		// draw sky into stencil
+	gl_State.StencilOp(GL_KEEP,GL_KEEP,GL_KEEP);		// this stage doesn't modify the stencil
 
-	glColorMask(1,1,1,1);						// don't write to the graphics buffer
+	gl_State.ColorMask(true);						// don't write to the graphics buffer
 	gl_RenderState.EnableTexture(true);
-	glDisable(GL_DEPTH_TEST);
-	glDepthMask(false);
+	gl_State.Disable(GL_DEPTH_TEST);
+	gl_State.DepthMask(false);
 }
 
 void FDrawInfo::ClearFloodStencil(wallseg * ws)
 {
 	int recursion = GLPortal::GetRecursion();
 
-	glStencilOp(GL_KEEP,GL_KEEP,GL_DECR);
+	gl_State.StencilOp(GL_KEEP,GL_KEEP,GL_DECR);
 	gl_RenderState.EnableTexture(false);
-	glColorMask(0,0,0,0);						// don't write to the graphics buffer
+	gl_State.ColorMask(false);						// don't write to the graphics buffer
 	gl_Batch.Color(1,1,1);
 
 	gl_RenderState.Apply();
@@ -1291,12 +1292,12 @@ void FDrawInfo::ClearFloodStencil(wallseg * ws)
 	gl_Batch.EndPrimitive();
 
 	// restore old stencil op.
-	glStencilOp(GL_KEEP,GL_KEEP,GL_KEEP);
-	glStencilFunc(GL_EQUAL,recursion,~0);
+	gl_State.StencilOp(GL_KEEP,GL_KEEP,GL_KEEP);
+	gl_State.StencilFunc(GL_EQUAL, recursion);
 	gl_RenderState.EnableTexture(true);
-	glColorMask(1,1,1,1);
-	glEnable(GL_DEPTH_TEST);
-	glDepthMask(true);
+	gl_State.ColorMask(true);
+	gl_State.Enable(GL_DEPTH_TEST);
+	gl_State.DepthMask(true);
 }
 
 //==========================================================================
@@ -1377,8 +1378,8 @@ void FDrawInfo::DrawFloodedPlane(wallseg * ws, float planez, sector_t * sec, boo
 
 	if (pushed)
 	{
-		glPopMatrix();
-		glMatrixMode(GL_MODELVIEW);
+		gl_State.PopMatrix();
+		gl_State.MatrixMode(GL_MODELVIEW);
 	}
 }
 

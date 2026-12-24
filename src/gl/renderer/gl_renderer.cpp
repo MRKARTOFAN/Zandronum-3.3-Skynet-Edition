@@ -55,6 +55,7 @@
 #include "gl/system/gl_threads.h"
 #include "gl/renderer/gl_renderer.h"
 #include "gl/renderer/gl_lightdata.h"
+#include "gl/renderer/gl_pipelinestate.h"
 #include "gl/renderer/gl_renderstate.h"
 #include "gl/data/gl_data.h"
 #include "gl/data/gl_vertexbuffer.h"
@@ -284,11 +285,11 @@ void FGLRenderer::ClearBorders()
 
 	int borderHeight = (trueHeight - height) / 2;
 
-	glViewport(0, 0, width, trueHeight);
-	glMatrixMode(GL_PROJECTION);
-	glLoadIdentity();
-	glOrtho(0.0, width * 1.0, 0.0, trueHeight, -1.0, 1.0);
-	glMatrixMode(GL_MODELVIEW);
+	gl_State.Viewport(0, 0, width, trueHeight);
+	gl_State.MatrixMode(GL_PROJECTION);
+	gl_State.LoadIdentity();
+	gl_State.Ortho(0.0, width * 1.0, 0.0, trueHeight, -1.0, 1.0);
+	gl_State.MatrixMode(GL_MODELVIEW);
 	gl_Batch.Color(0.f, 0.f, 0.f);
 	gl_RenderState.Set2DMode(true);
 	gl_RenderState.EnableTexture(false);
@@ -310,7 +311,7 @@ void FGLRenderer::ClearBorders()
 
 	gl_RenderState.EnableTexture(true);
 
-	glViewport(0, (trueHeight - height) / 2, width, height); 
+	gl_State.Viewport(0, (trueHeight - height) / 2, width, height); 
 }
 
 //==========================================================================
@@ -403,9 +404,9 @@ void FGLRenderer::DrawTexture(FTexture *img, DCanvas::DrawParms &parms)
 	int btm = (SCREENHEIGHT - screen->GetHeight()) / 2;
 	btm = SCREENHEIGHT - btm;
 
-	glEnable(GL_SCISSOR_TEST);
+	gl_State.Enable(GL_SCISSOR_TEST);
 	int space = (static_cast<OpenGLFrameBuffer*>(screen)->GetTrueHeight()-screen->GetHeight())/2;
-	glScissor(parms.lclip, btm - parms.dclip + space, parms.rclip - parms.lclip, parms.dclip - parms.uclip);
+	gl_State.Scissor(parms.lclip, btm - parms.dclip + space, parms.rclip - parms.lclip, parms.dclip - parms.uclip);
 	
 	gl_SetRenderStyle(parms.style, !parms.masked, false);
 	if (img->bHasCanvas)
@@ -449,8 +450,8 @@ void FGLRenderer::DrawTexture(FTexture *img, DCanvas::DrawParms &parms)
 
 	gl_RenderState.EnableAlphaTest(true);
 	
-	glScissor(0, 0, screen->GetWidth(), screen->GetHeight());
-	glDisable(GL_SCISSOR_TEST);
+	gl_State.Scissor(0, 0, screen->GetWidth(), screen->GetHeight());
+	gl_State.Disable(GL_SCISSOR_TEST);
 	gl_RenderState.SetTextureMode(TM_MODULATE);
 	gl_RenderState.BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 	gl_RenderState.BlendEquation(GL_FUNC_ADD);
@@ -587,14 +588,14 @@ void FGLRenderer::Clear(int left, int top, int right, int bottom, int palcolor, 
 	}
 	*/
 	
-	glEnable(GL_SCISSOR_TEST);
-	glScissor(left, rt - height, width, height);
+	gl_State.Enable(GL_SCISSOR_TEST);
+	gl_State.Scissor(left, rt - height, width, height);
 	
-	glClearColor(p.r/255.0f, p.g/255.0f, p.b/255.0f, 0.f);
-	glClear(GL_COLOR_BUFFER_BIT);
-	glClearColor(0.f, 0.f, 0.f, 0.f);
+	gl_State.ClearColor(p.r/255.0f, p.g/255.0f, p.b/255.0f, 0.f);
+	gl_State.Clear(GL_COLOR_BUFFER_BIT);
+	gl_State.ClearColor(0.f, 0.f, 0.f, 0.f);
 	
-	glDisable(GL_SCISSOR_TEST);
+	gl_State.Disable(GL_SCISSOR_TEST);
 }
 
 //==========================================================================

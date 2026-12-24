@@ -51,6 +51,7 @@
 #include "gl/system/gl_cvars.h"
 #include "gl/renderer/gl_renderer.h"
 #include "gl/renderer/gl_lightdata.h"
+#include "gl/renderer/gl_pipelinestate.h"
 #include "gl/renderer/gl_renderstate.h"
 #include "gl/data/gl_data.h"
 #include "gl/data/gl_vertexbuffer.h"
@@ -103,12 +104,12 @@ bool gl_SetPlaneTextureRotation(const GLSectorPlane * secplane, FMaterial * glte
 		float xscale2=64.f/gltexture->TextureWidth(GLUSE_TEXTURE);
 		float yscale2=64.f/gltexture->TextureHeight(GLUSE_TEXTURE);
 
-		glMatrixMode(GL_TEXTURE);
-		glPushMatrix();
-		glScalef(xscale1 ,yscale1,1.0f);
-		glTranslatef(uoffs,voffs,0.0f);
-		glScalef(xscale2 ,yscale2,1.0f);
-		glRotatef(angle,0.0f,0.0f,1.0f);
+		gl_State.MatrixMode(GL_TEXTURE);
+		gl_State.PushMatrix();
+		gl_State.Scale(xscale1 ,yscale1,1.0f);
+		gl_State.Translate(uoffs,voffs,0.0f);
+		gl_State.Scale(xscale2 ,yscale2,1.0f);
+		gl_State.Rotate(angle,0.0f,0.0f,1.0f);
 		return true;
 	}
 	return false;
@@ -665,8 +666,8 @@ void GLFlat::Draw(int pass)
 		DrawSubsectors(pass, false);
 		if (pushed) 
 		{
-			glPopMatrix();
-			glMatrixMode(GL_MODELVIEW);
+			gl_State.PopMatrix();
+			gl_State.MatrixMode(GL_MODELVIEW);
 		}
 		break;
 	}
@@ -738,8 +739,8 @@ void GLFlat::Draw(int pass)
 			gl_RenderState.EnableBrightmap(true);
 			if (pushed)
 			{
-				glPopMatrix();
-				glMatrixMode(GL_MODELVIEW);
+				gl_State.PopMatrix();
+				gl_State.MatrixMode(GL_MODELVIEW);
 			}
 		}
 		if (renderstyle==STYLE_Add) gl_RenderState.BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);

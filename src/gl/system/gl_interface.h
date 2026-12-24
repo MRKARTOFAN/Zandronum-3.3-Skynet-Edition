@@ -47,6 +47,7 @@ struct RenderContext
 	unsigned int maxuniforms;
 	int max_texturesize;
 	char * vendorstring;
+	bool vulkan;
 
 	int MaxLights() const
 	{

@@ -50,6 +50,7 @@
 #include "gl/system/gl_framebuffer.h"
 #include "gl/system/gl_cvars.h"
 #include "gl/renderer/gl_lightdata.h"
+#include "gl/renderer/gl_pipelinestate.h"
 #include "gl/renderer/gl_renderstate.h"
 #include "gl/dynlights/gl_glow.h"
 #include "gl/data/gl_data.h"
@@ -115,19 +116,19 @@ void GLPortal::BeginScene()
 //==========================================================================
 void GLPortal::ClearScreen()
 {
-	bool multi = !!glIsEnabled(GL_MULTISAMPLE);
-	glMatrixMode(GL_MODELVIEW);
-	glPushMatrix();
-	glMatrixMode(GL_PROJECTION);
-	glPushMatrix();
+	bool multi = gl_State.IsEnabled(GL_MULTISAMPLE);
+	gl_State.MatrixMode(GL_MODELVIEW);
+	gl_State.PushMatrix();
+	gl_State.MatrixMode(GL_PROJECTION);
+	gl_State.PushMatrix();
 	screen->Begin2D(false);
 	screen->Dim(0, 1.f, 0, 0, SCREENWIDTH, SCREENHEIGHT);
-	glEnable(GL_DEPTH_TEST);
-	glMatrixMode(GL_PROJECTION);
-	glPopMatrix();
-	glMatrixMode(GL_MODELVIEW);
-	glPopMatrix();
-	if (multi) glEnable(GL_MULTISAMPLE);
+	gl_State.Enable(GL_DEPTH_TEST);
+	gl_State.MatrixMode(GL_PROJECTION);
+	gl_State.PopMatrix();
+	gl_State.MatrixMode(GL_MODELVIEW);
+	gl_State.PopMatrix();
+	if (multi) gl_State.Enable(GL_MULTISAMPLE);
 	gl_RenderState.Set2DMode(false);
 }
 
@@ -185,17 +186,17 @@ bool GLPortal::Start(bool usestencil, bool doquery)
 		}
 	
 		// Create stencil 
-		glStencilFunc(GL_EQUAL,recursion,~0);		// create stencil
-		glStencilOp(GL_KEEP,GL_KEEP,GL_INCR);		// increment stencil of valid pixels
-		glColorMask(0,0,0,0);						// don't write to the graphics buffer
+		gl_State.StencilFunc(GL_EQUAL, recursion);		// create stencil
+		gl_State.StencilOp(GL_KEEP,GL_KEEP,GL_INCR);		// increment stencil of valid pixels
+		gl_State.ColorMask(false);						// don't write to the graphics buffer
 		gl_RenderState.EnableTexture(false);
 		gl_Batch.Color(1,1,1);
-		glDepthFunc(GL_LESS);
+		gl_State.DepthFunc(GL_LESS);
 		gl_RenderState.Apply();
 
 		if (NeedDepthBuffer())
 		{
-			glDepthMask(false);							// don't write to Z-buffer!
+			gl_State.DepthMask(false);							// don't write to Z-buffer!
 			if (!NeedDepthBuffer()) doquery = false;		// too much overhead and nothing to gain.
 			else if (gl_noquery) doquery = false;
 			
@@ -219,18 +220,18 @@ bool GLPortal::Start(bool usestencil, bool doquery)
 			}
 
 			// Clear Z-buffer
-			glStencilFunc(GL_EQUAL,recursion+1,~0);		// draw sky into stencil
-			glStencilOp(GL_KEEP,GL_KEEP,GL_KEEP);		// this stage doesn't modify the stencil
-			glDepthMask(true);							// enable z-buffer again
-			glDepthRange(1,1);
-			glDepthFunc(GL_ALWAYS);
+			gl_State.StencilFunc(GL_EQUAL, recursion+1);		// draw sky into stencil
+			gl_State.StencilOp(GL_KEEP,GL_KEEP,GL_KEEP);		// this stage doesn't modify the stencil
+			gl_State.DepthMask(true);							// enable z-buffer again
+			gl_State.DepthRange(1,1);
+			gl_State.DepthFunc(GL_ALWAYS);
 			DrawPortalStencil();
 
 			// set normal drawing mode
 			gl_RenderState.EnableTexture(true);
-			glDepthFunc(GL_LESS);
-			glColorMask(1,1,1,1);
-			glDepthRange(0,1);
+			gl_State.DepthFunc(GL_LESS);
+			gl_State.ColorMask(true);
+			gl_State.DepthRange(0,1);
 
 			if (doquery && gl.flags&RFL_OCCLUSION_QUERY)
 			{
@@ -241,8 +242,8 @@ bool GLPortal::Start(bool usestencil, bool doquery)
 				if (sampleCount==0) 	// not visible
 				{
 					// restore default stencil op.
-					glStencilOp(GL_KEEP,GL_KEEP,GL_KEEP);
-					glStencilFunc(GL_EQUAL,recursion,~0);		// draw sky into stencil
+					gl_State.StencilOp(GL_KEEP,GL_KEEP,GL_KEEP);
+					gl_State.StencilFunc(GL_EQUAL, recursion);		// draw sky into stencil
 					PortalAll.Unclock();
 					return false;
 				}
@@ -256,14 +257,14 @@ bool GLPortal::Start(bool usestencil, bool doquery)
 			// than the benefit.
 			// Note: We must draw the stencil with z-write enabled here because there is no second pass!
 
-			glDepthMask(true);
+			gl_State.DepthMask(true);
 			DrawPortalStencil();
-			glStencilFunc(GL_EQUAL,recursion+1,~0);		// draw sky into stencil
-			glStencilOp(GL_KEEP,GL_KEEP,GL_KEEP);		// this stage doesn't modify the stencil
+			gl_State.StencilFunc(GL_EQUAL, recursion+1);		// draw sky into stencil
+			gl_State.StencilOp(GL_KEEP,GL_KEEP,GL_KEEP);		// this stage doesn't modify the stencil
 			gl_RenderState.EnableTexture(true);
-			glColorMask(1,1,1,1);
-			glDisable(GL_DEPTH_TEST);
-			glDepthMask(false);							// don't write to Z-buffer!
+			gl_State.ColorMask(true);
+			gl_State.Disable(GL_DEPTH_TEST);
+			gl_State.DepthMask(false);							// don't write to Z-buffer!
 		}
 		recursion++;
 
@@ -277,13 +278,13 @@ bool GLPortal::Start(bool usestencil, bool doquery)
 		}
 		else
 		{
-			glDepthMask(false);
-			glDisable(GL_DEPTH_TEST);
+			gl_State.DepthMask(false);
+			gl_State.Disable(GL_DEPTH_TEST);
 		}
 	}
 	// The clip plane from the previous portal must be deactivated for this one.
-	clipsave = glIsEnabled(GL_CLIP_PLANE0+renderdepth-1);
-	if (clipsave) glDisable(GL_CLIP_PLANE0+renderdepth-1);
+	clipsave = gl_State.IsEnabled(GL_CLIP_PLANE0+renderdepth-1);
+	if (clipsave) gl_State.Disable(GL_CLIP_PLANE0+renderdepth-1);
 
 	// save viewpoint
 	savedviewx=viewx;
@@ -343,7 +344,7 @@ void GLPortal::End(bool usestencil)
 
 	PortalAll.Clock();
 	GLRenderer->mCurrentPortal = NextPortal;
-	if (clipsave) glEnable (GL_CLIP_PLANE0+renderdepth-1);
+	if (clipsave) gl_State.Enable(GL_CLIP_PLANE0+renderdepth-1);
 	if (usestencil)
 	{
 		if (needdepth) FDrawInfo::EndDrawInfo();
@@ -358,7 +359,7 @@ void GLPortal::End(bool usestencil)
 		GLRenderer->SetupView(viewx, viewy, viewz, viewangle, !!(MirrorFlag&1), !!(PlaneMirrorFlag&1));
 
 		gl_Batch.Color(1,1,1,1);
-		glColorMask(0,0,0,0);						// no graphics
+		gl_State.ColorMask(false);						// no graphics
 		gl_Batch.Color(1,1,1);
 		gl_RenderState.EnableTexture(false);
 		gl_RenderState.Apply();
@@ -366,43 +367,43 @@ void GLPortal::End(bool usestencil)
 		if (needdepth) 
 		{
 			// first step: reset the depth buffer to max. depth
-			glDepthRange(1,1);							// always
-			glDepthFunc(GL_ALWAYS);						// write the farthest depth value
+			gl_State.DepthRange(1,1);							// always
+			gl_State.DepthFunc(GL_ALWAYS);						// write the farthest depth value
 			DrawPortalStencil();
 		}
 		else
 		{
-			glEnable(GL_DEPTH_TEST);
+			gl_State.Enable(GL_DEPTH_TEST);
 		}
 		
 		// second step: restore the depth buffer to the previous values and reset the stencil
-		glDepthFunc(GL_LEQUAL);
-		glDepthRange(0,1);
-		glStencilOp(GL_KEEP,GL_KEEP,GL_DECR);
-		glStencilFunc(GL_EQUAL,recursion,~0);		// draw sky into stencil
+		gl_State.DepthFunc(GL_LEQUAL);
+		gl_State.DepthRange(0,1);
+		gl_State.StencilOp(GL_KEEP,GL_KEEP,GL_DECR);
+		gl_State.StencilFunc(GL_EQUAL, recursion);		// draw sky into stencil
 		DrawPortalStencil();
-		glDepthFunc(GL_LESS);
+		gl_State.DepthFunc(GL_LESS);
 
 
 		gl_RenderState.EnableTexture(true);
-		glColorMask(1,1,1,1);
+		gl_State.ColorMask(true);
 		recursion--;
 
 		// restore old stencil op.
-		glStencilOp(GL_KEEP,GL_KEEP,GL_KEEP);
-		glStencilFunc(GL_EQUAL,recursion,~0);		// draw sky into stencil
+		gl_State.StencilOp(GL_KEEP,GL_KEEP,GL_KEEP);
+		gl_State.StencilFunc(GL_EQUAL, recursion);		// draw sky into stencil
 	}
 	else
 	{
 		if (needdepth) 
 		{
 			FDrawInfo::EndDrawInfo();
-			glClear(GL_DEPTH_BUFFER_BIT);
+			gl_State.Clear(GL_DEPTH_BUFFER_BIT);
 		}
 		else
 		{
-			glEnable(GL_DEPTH_TEST);
-			glDepthMask(true);
+			gl_State.Enable(GL_DEPTH_TEST);
+			gl_State.DepthMask(true);
 		}
 		// Restore the old view
 		viewx=savedviewx;
@@ -417,14 +418,14 @@ void GLPortal::End(bool usestencil)
 		// doesn't get overwritten by the level's geometry.
 
 		gl_Batch.Color(1,1,1,1);
-		glDepthFunc(GL_LEQUAL);
-		glDepthRange(0,1);
-		glColorMask(0,0,0,0);						// no graphics
+		gl_State.DepthFunc(GL_LEQUAL);
+		gl_State.DepthRange(0,1);
+		gl_State.ColorMask(false);						// no graphics
 		gl_RenderState.EnableTexture(false);
 		DrawPortalStencil();
 		gl_RenderState.EnableTexture(true);
-		glColorMask(1,1,1,1);
-		glDepthFunc(GL_LESS);
+		gl_State.ColorMask(true);
+		gl_State.DepthFunc(GL_LESS);
 	}
 	PortalAll.Unclock();
 }
@@ -616,7 +617,7 @@ void GLSkyboxPortal::DrawContents()
 
 	PlaneMirrorMode=0;
 
-	glDisable(GL_DEPTH_CLAMP_NV);
+	gl_State.Disable(GL_DEPTH_CLAMP);
 
 	// [AK] Don't interpolate the skybox if the game is supposed to be paused
 	// but the console is still interpolated. Otherwise, it will appear jittery.
@@ -649,7 +650,7 @@ void GLSkyboxPortal::DrawContents()
 	GLRenderer->DrawScene();
 	origin->flags&=~MF_JUSTHIT;
 	inskybox=false;
-	glEnable(GL_DEPTH_CLAMP_NV);
+	gl_State.Enable(GL_DEPTH_CLAMP);
 	skyboxrecursion--;
 
 	PlaneMirrorMode=old_pm;
@@ -784,14 +785,14 @@ void GLPlaneMirrorPortal::DrawContents()
 	GLRenderer->SetupView(viewx, viewy, viewz, viewangle, !!(MirrorFlag&1), !!(PlaneMirrorFlag&1));
 	ClearClipper();
 
-	glEnable(GL_CLIP_PLANE0+renderdepth);
+	gl_State.Enable(GL_CLIP_PLANE0+renderdepth);
 	// This only works properly for non-sloped planes so don't bother with the math.
 	//double d[4]={origin->a/65536., origin->c/65536., origin->b/65536., FIXED2FLOAT(origin->d)};
 	double d[4]={0, static_cast<double>(PlaneMirrorMode), 0, FIXED2FLOAT(origin->d)};
-	glClipPlane(GL_CLIP_PLANE0+renderdepth, d);
+	gl_State.ClipPlane(renderdepth, d);
 
 	GLRenderer->DrawScene();
-	glDisable(GL_CLIP_PLANE0+renderdepth);
+	gl_State.Disable(GL_CLIP_PLANE0+renderdepth);
 	PlaneMirrorFlag--;
 	PlaneMirrorMode=old_pm;
 }
@@ -1062,8 +1063,8 @@ void GLHorizonPortal::DrawContents()
 
 	if (pushed)
 	{
-		glPopMatrix();
-		glMatrixMode(GL_MODELVIEW);
+		gl_State.PopMatrix();
+		gl_State.MatrixMode(GL_MODELVIEW);
 	}
 
 	PortalAll.Unclock();

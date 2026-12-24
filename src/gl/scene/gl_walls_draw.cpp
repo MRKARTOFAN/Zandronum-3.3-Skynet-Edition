@@ -47,6 +47,7 @@
 #include "gl/system/gl_interface.h"
 #include "gl/system/gl_cvars.h"
 #include "gl/renderer/gl_lightdata.h"
+#include "gl/renderer/gl_pipelinestate.h"
 #include "gl/renderer/gl_renderstate.h"
 #include "gl/data/gl_data.h"
 #include "gl/dynlights/gl_dynlight.h"
@@ -379,14 +380,14 @@ void GLWall::RenderFogBoundary()
 			gl_RenderState.EnableTexture(false);
 			gl_RenderState.EnableFog(false);
 			gl_RenderState.AlphaFunc(GL_GREATER,0);
-			glDepthFunc(GL_LEQUAL);
+			gl_State.DepthFunc(GL_LEQUAL);
 			gl_Batch.Color(fc[0],fc[1],fc[2], fogd1);
 			if (glset.lightmode == 8) gl_Batch.LightLevel(1.0); // Korshun.
 
 			flags &= ~GLWF_GLOW;
 			RenderWall(4,fc);
 
-			glDepthFunc(GL_LESS);
+			gl_State.DepthFunc(GL_LESS);
 			gl_RenderState.EnableFog(true);
 			gl_RenderState.AlphaFunc(GL_GEQUAL,0.5f);
 			gl_RenderState.EnableTexture(true);
@@ -418,7 +419,7 @@ void GLWall::RenderMirrorSurface()
 	gl_SetColor(lightlevel, 0, &Colormap ,0.1f);
 	gl_RenderState.BlendFunc(GL_SRC_ALPHA,GL_ONE);
 	gl_RenderState.AlphaFunc(GL_GREATER,0);
-	glDepthFunc(GL_LEQUAL);
+	gl_State.DepthFunc(GL_LEQUAL);
 	gl_SetFog(lightlevel, getExtraLight(), &Colormap, true);
 
 	FMaterial * pat=FMaterial::ValidateTexture(GLRenderer->mirrortexture);
@@ -433,19 +434,19 @@ void GLWall::RenderMirrorSurface()
 	// Restore the defaults for the translucent pass
 	gl_RenderState.BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 	gl_RenderState.AlphaFunc(GL_GEQUAL,0.5f*gl_mask_sprite_threshold);
-	glDepthFunc(GL_LESS);
+	gl_State.DepthFunc(GL_LESS);
 
 	// This is drawn in the translucent pass which is done after the decal pass
 	// As a result the decals have to be drawn here.
 	if (seg->sidedef->AttachedDecals)
 	{
-		glEnable(GL_POLYGON_OFFSET_FILL);
-		glPolygonOffset(-1.0f, -128.0f);
-		glDepthMask(false);
+		gl_State.Enable(GL_POLYGON_OFFSET_FILL);
+		gl_State.PolygonOffset(-1.0f, -128.0f);
+		gl_State.DepthMask(false);
 		DoDrawDecals();
-		glDepthMask(true);
-		glPolygonOffset(0.0f, 0.0f);
-		glDisable(GL_POLYGON_OFFSET_FILL);
+		gl_State.DepthMask(true);
+		gl_State.PolygonOffset(0.0f, 0.0f);
+		gl_State.Disable(GL_POLYGON_OFFSET_FILL);
 		gl_RenderState.SetTextureMode(TM_MODULATE);
 		gl_RenderState.BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 	}
@@ -527,8 +528,8 @@ void GLWall::Draw(int pass)
 		if (pass != GLPASS_DECALS)
 		{
 			gl_Batch.Flush();
-			glEnable(GL_POLYGON_OFFSET_FILL);
-			glPolygonOffset(-1.0f, -128.0f);
+			gl_State.Enable(GL_POLYGON_OFFSET_FILL);
+			gl_State.PolygonOffset(-1.0f, -128.0f);
 		}
 	}
 
@@ -643,8 +644,8 @@ void GLWall::Draw(int pass)
 		if (pass!=GLPASS_DECALS)
 		{
 			gl_Batch.Flush();
-			glDisable(GL_POLYGON_OFFSET_FILL);
-			glPolygonOffset(0, 0);
+			gl_State.Disable(GL_POLYGON_OFFSET_FILL);
+			gl_State.PolygonOffset(0, 0);
 		}
 	}
 }

@@ -55,6 +55,7 @@
 #include "gl/textures/gl_material.h"
 #include "gl/utility/gl_clock.h"
 #include "gl/system/gl_interface.h"
+#include "gl/renderer/gl_pipelinestate.h"
 #include "gl/renderer/gl_renderstate.h"
 #include "gl/renderer/gl_batch.h"
 #include "c_dispatch.h"
@@ -2384,8 +2385,8 @@ static void Occ_ReadResults()
 static void Occ_GetViewMatrix(float *m)
 {
 	float mv[16], pr[16];
-	glGetFloatv(GL_MODELVIEW_MATRIX, mv);
-	glGetFloatv(GL_PROJECTION_MATRIX, pr);
+	gl_State.GetMatrix(GL_MODELVIEW, mv);
+	gl_State.GetMatrix(GL_PROJECTION, pr);
 	for (int c = 0; c < 4; c++)
 	{
 		for (int r = 0; r < 4; r++)
@@ -2670,19 +2671,17 @@ void gl_OcclusionQueries()
 	gl_RenderState.EnableFog(false);
 	gl_RenderState.EnableAlphaTest(false);
 	gl_RenderState.Apply();
-	GLint depthfunc;
-	GLboolean depthmask;
-	glGetIntegerv(GL_DEPTH_FUNC, &depthfunc);
-	glGetBooleanv(GL_DEPTH_WRITEMASK, &depthmask);
-	const bool stencil = !!glIsEnabled(GL_STENCIL_TEST);
-	const bool cull = !!glIsEnabled(GL_CULL_FACE);
-	const bool depthtest = !!glIsEnabled(GL_DEPTH_TEST);
-	if (stencil) glDisable(GL_STENCIL_TEST);
-	if (cull) glDisable(GL_CULL_FACE);
-	if (!depthtest) glEnable(GL_DEPTH_TEST);
-	glColorMask(0, 0, 0, 0);
-	glDepthMask(GL_FALSE);
-	glDepthFunc(GL_LEQUAL);
+	const int depthfunc = gl_State.mDepthFunc;
+	const bool depthmask = gl_State.mDepthMask;
+	const bool stencil = gl_State.IsEnabled(GL_STENCIL_TEST);
+	const bool cull = gl_State.IsEnabled(GL_CULL_FACE);
+	const bool depthtest = gl_State.IsEnabled(GL_DEPTH_TEST);
+	if (stencil) gl_State.Disable(GL_STENCIL_TEST);
+	if (cull) gl_State.Disable(GL_CULL_FACE);
+	if (!depthtest) gl_State.Enable(GL_DEPTH_TEST);
+	gl_State.ColorMask(false);
+	gl_State.DepthMask(GL_FALSE);
+	gl_State.DepthFunc(GL_LEQUAL);
 	glBindBuffer(GL_ARRAY_BUFFER, 0);
 	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
 	glDisableClientState(GL_TEXTURE_COORD_ARRAY);
@@ -2752,12 +2751,12 @@ void gl_OcclusionQueries()
 
 	glDisableClientState(GL_VERTEX_ARRAY);
 	GLRenderer->mVBO->BindVBO();	// the rest of the renderer expects it
-	glDepthFunc(depthfunc);
-	glDepthMask(depthmask);
-	glColorMask(1, 1, 1, 1);
-	if (stencil) glEnable(GL_STENCIL_TEST);
-	if (cull) glEnable(GL_CULL_FACE);
-	if (!depthtest) glDisable(GL_DEPTH_TEST);
+	gl_State.DepthFunc(depthfunc);
+	gl_State.DepthMask(depthmask);
+	gl_State.ColorMask(true);
+	if (stencil) gl_State.Enable(GL_STENCIL_TEST);
+	if (cull) gl_State.Enable(GL_CULL_FACE);
+	if (!depthtest) gl_State.Disable(GL_DEPTH_TEST);
 	// As RenderScene leaves them
 	gl_RenderState.EnableTexture(true);
 	gl_RenderState.EnableFog(true);

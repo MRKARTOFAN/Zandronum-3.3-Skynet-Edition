@@ -881,6 +881,7 @@ if( NOT NO_GL )
 		gl/renderer/gl_renderer.cpp
 		gl/renderer/gl_batch.cpp
 		gl/renderer/gl_renderstate.cpp
+		gl/renderer/gl_pipelinestate.cpp
 		gl/renderer/gl_lightdata.cpp
 		gl/hqnx/init.cpp
 		gl/hqnx/hq2x.cpp

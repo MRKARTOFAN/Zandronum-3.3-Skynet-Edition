@@ -45,6 +45,7 @@
 #include "v_text.h"
 #include "gl/system/gl_interface.h"
 #include "gl/system/gl_cvars.h"
+#include "gl/renderer/gl_pipelinestate.h"
 
 #ifdef _WIN32 // [BB] Detect some kinds of glBegin hooking.
 char myGlBeginCharArray[4] = {0,0,0,0};
@@ -401,11 +402,11 @@ static void APIENTRY glBlendEquationDummy (GLenum mode)
 	// made to draw nothing.
 	if (mode == GL_FUNC_ADD)
 	{
-		glColorMask(true, true, true, true);
+		gl_State.ColorMask(true);
 	}
 	else
 	{
-		glColorMask(false, false, false, false);
+		gl_State.ColorMask(false);
 	}
 }
 

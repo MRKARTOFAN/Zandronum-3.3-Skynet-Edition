@@ -46,6 +46,7 @@
 #include "gl/system/gl_interface.h"
 #include "gl/data/gl_data.h"
 #include "gl/renderer/gl_lightdata.h"
+#include "gl/renderer/gl_pipelinestate.h"
 #include "gl/renderer/gl_renderstate.h"
 #include "gl/scene/gl_drawinfo.h"
 #include "gl/scene/gl_portal.h"
@@ -256,46 +257,46 @@ static void RenderDome(FTextureID texno, FMaterial * tex, float x_offset, float 
 
 	if (tex)
 	{
-		glPushMatrix();
+		gl_State.PushMatrix();
 		tex->Bind(CM_Index, 0, 0);
 		texw = tex->TextureWidth(GLUSE_TEXTURE);
 		texh = tex->TextureHeight(GLUSE_TEXTURE);
 
-		glRotatef(-180.0f+x_offset, 0.f, 1.f, 0.f);
+		gl_State.Rotate(-180.0f+x_offset, 0.f, 1.f, 0.f);
 		yAdd = y_offset/texh;
 
 		// [EP] Zandronum version of GZDoom fad3a5410
 		if (texh < 128)
 		{
 			// smaller sky textures must be tiled. We restrict it to 128 sky pixels, though
-			glTranslatef(0.f, -1250.f, 0.f);
-			glScalef(1.f, 128/230.f, 1.f);
-			glMatrixMode(GL_TEXTURE);
-			glPushMatrix();
-			glLoadIdentity();
-			glScalef(1.f, /* [EP] yscale =*/ 128 / texh, 1.f);
-			glMatrixMode(GL_MODELVIEW);
+			gl_State.Translate(0.f, -1250.f, 0.f);
+			gl_State.Scale(1.f, 128/230.f, 1.f);
+			gl_State.MatrixMode(GL_TEXTURE);
+			gl_State.PushMatrix();
+			gl_State.LoadIdentity();
+			gl_State.Scale(1.f, /* [EP] yscale =*/ 128 / texh, 1.f);
+			gl_State.MatrixMode(GL_MODELVIEW);
 			texscale = true;
 		}
 		else if (texh < 200)
 		{
-			glTranslatef(0.f, -1250.f, 0.f);
-			glScalef(1.f, texh/230.f, 1.f);
+			gl_State.Translate(0.f, -1250.f, 0.f);
+			gl_State.Scale(1.f, texh/230.f, 1.f);
 		}
 		else if (texh <= 240)
 		{
-			glTranslatef(0.f, (200 - texh + tex->tex->SkyOffset + skyoffset)*skyoffsetfactor, 0.f);
-			glScalef(1.f, 1.f + ((texh-200.f)/200.f) * 1.17f, 1.f);
+			gl_State.Translate(0.f, (200 - texh + tex->tex->SkyOffset + skyoffset)*skyoffsetfactor, 0.f);
+			gl_State.Scale(1.f, 1.f + ((texh-200.f)/200.f) * 1.17f, 1.f);
 		}
 		else
 		{
-			glTranslatef(0.f, (-40 + tex->tex->SkyOffset + skyoffset)*skyoffsetfactor, 0.f);
-			glScalef(1.f, 1.2f * 1.17f, 1.f);
-			glMatrixMode(GL_TEXTURE);
-			glPushMatrix();
-			glLoadIdentity();
-			glScalef(1.f, 240.f / texh, 1.f);
-			glMatrixMode(GL_MODELVIEW);
+			gl_State.Translate(0.f, (-40 + tex->tex->SkyOffset + skyoffset)*skyoffsetfactor, 0.f);
+			gl_State.Scale(1.f, 1.2f * 1.17f, 1.f);
+			gl_State.MatrixMode(GL_TEXTURE);
+			gl_State.PushMatrix();
+			gl_State.LoadIdentity();
+			gl_State.Scale(1.f, 240.f / texh, 1.f);
+			gl_State.MatrixMode(GL_MODELVIEW);
 			texscale = true;
 		}
 	}
@@ -344,11 +345,11 @@ static void RenderDome(FTextureID texno, FMaterial * tex, float x_offset, float 
 	RenderSkyHemisphere(SKYHEMI_LOWER, mirror);
 	if (texscale)
 	{
-		glMatrixMode(GL_TEXTURE);
-		glPopMatrix();
-		glMatrixMode(GL_MODELVIEW);
+		gl_State.MatrixMode(GL_TEXTURE);
+		gl_State.PopMatrix();
+		gl_State.MatrixMode(GL_MODELVIEW);
 	}
-	if (tex) glPopMatrix();
+	if (tex) gl_State.PopMatrix();
 
 }
 
@@ -366,9 +367,9 @@ static void RenderBox(FTextureID texno, FMaterial * gltex, float x_offset, int C
 	FMaterial * tex;
 
 	if (!sky2)
-		glRotatef(-180.0f+x_offset, glset.skyrotatevector.X, glset.skyrotatevector.Z, glset.skyrotatevector.Y);
+		gl_State.Rotate(-180.0f+x_offset, glset.skyrotatevector.X, glset.skyrotatevector.Z, glset.skyrotatevector.Y);
 	else
-		glRotatef(-180.0f+x_offset, glset.skyrotatevector2.X, glset.skyrotatevector2.Z, glset.skyrotatevector2.Y);
+		gl_State.Rotate(-180.0f+x_offset, glset.skyrotatevector2.X, glset.skyrotatevector2.Z, glset.skyrotatevector2.Y);
 
 	gl_Batch.Color(R, G ,B);
 
@@ -570,8 +571,8 @@ void GLSkyPortal::DrawContents()
 	gl_RenderState.EnableAlphaTest(false);
 	gl_RenderState.BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
-	glMatrixMode(GL_MODELVIEW);
-	glPushMatrix();
+	gl_State.MatrixMode(GL_MODELVIEW);
+	gl_State.PushMatrix();
 	GLRenderer->SetupView(0, 0, 0, viewangle, !!(MirrorFlag&1), !!(PlaneMirrorFlag&1));
 
 	if (origin->texture[0] && origin->texture[0]->tex->gl_info.bSkybox)
@@ -621,7 +622,7 @@ void GLSkyPortal::DrawContents()
 			foglayer=false;
 		}
 	}
-	glPopMatrix();
+	gl_State.PopMatrix();
 	glset.lightmode = oldlightmode;
 }
 
