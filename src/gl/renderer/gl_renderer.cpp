@@ -129,8 +129,11 @@ void FGLRenderer::Initialize()
 	//mThreadManager = new FGLThreadManager;
 }
 
+void gl_ForgetQueries();
+
 FGLRenderer::~FGLRenderer() 
 {
+	gl_ForgetQueries();
 	gl_CleanModelData();
 	gl_DeleteAllAttachedLights();
 	FMaterial::FlushAll();

@@ -2816,6 +2816,18 @@ void gl_ResetOcclusion()
 	Occ.viewsector = NULL;
 }
 
+// [Karto] The queries end with the renderer they were made with.
+void gl_ForgetQueries()
+{
+	for (int i = 0; i < OCC_POOLS; i++)
+	{
+		Occ.pools[i].queries.Clear();
+		Occ.pools[i].issued.Clear();
+	}
+	gl_ResetOcclusion();
+	GLPortal::ForgetQuery();
+}
+
 CCMD(gl_occlusion_info)
 {
 	unsigned int hidden = 0, never = 0;
