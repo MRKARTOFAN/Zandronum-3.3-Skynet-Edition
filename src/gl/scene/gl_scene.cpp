@@ -70,6 +70,7 @@
 #include "gl/models/gl_models.h"
 #include "gl/scene/gl_clipper.h"
 #include "gl/scene/gl_drawinfo.h"
+#include "gl/scene/gl_spritecache.h"
 #include "gl/scene/gl_portal.h"
 #include "gl/shaders/gl_shader.h"
 #include "gl/textures/gl_material.h"
@@ -954,6 +955,7 @@ sector_t * FGLRenderer::RenderViewpoint (AActor * camera, GL_IRECT * bounds, flo
 	{
 		mViewActor=camera;
 	}
+	gl_SpriteCache.BeginView(gl_OcclusionMainView);
 
 	retval = viewsector;
 

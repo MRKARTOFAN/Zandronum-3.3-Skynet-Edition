@@ -61,6 +61,8 @@ enum
 	UNIFORM_CHUNK = 1024*1024,
 	LIGHT_CHUNK = 4*1024*1024,
 	STAGING_CHUNK = 8*1024*1024,
+	RECORD_CHUNK = 4*1024*1024,
+	INSTANCE_CHUNK = 1024*1024,
 	SETS_PER_POOL = 1024,
 	QUERIES_PER_POOL = 1024,
 	NUM_CLIPPLANES = 8,
@@ -228,7 +230,8 @@ struct FVkImpl
 	std::vector<VkDescriptorPool> setpools;
 	std::vector<FVkSampler> samplers;
 
-	FVkRing uniforms, lights, staging;
+	FVkRing uniforms, lights, staging, records, instances;
+	VkDeviceSize instancepos;
 
 	TArray<FVkTexture *> textures;
 	TArray<unsigned int> freetextures;
@@ -241,7 +244,7 @@ struct FVkImpl
 	TArray<uint64_t> queryserial;
 
 	std::vector<FVkShader> shaders;
-	VkShaderModule vertexshader, vertexshaderclip;
+	VkShaderModule vertexshader, vertexshaderclip, spriteshader;
 	VkPipelineCache pipelinecache;
 	std::unordered_map<uint64_t, VkPipeline> pipelines;
 	int shader;
@@ -296,7 +299,7 @@ struct FVkImpl
 	void EndPass();
 	uint64_t PipelineKey(int primtype) const;
 	VkPipeline CreatePipeline(uint64_t key);
-	void PrepareDraw(int primtype);
+	void PrepareDraw(int primtype, const FVkRing &storage);
 	void BindTextureSet(int unit);
 	void UpdateSwapchain();
 };
@@ -317,7 +320,7 @@ FVulkanRenderer::~FVulkanRenderer()
 
 bool FVulkanRenderer::Create(void *window, int width, int height, bool debug)
 {
-	static_assert(sizeof(FVkParams) == 144, "must match uniforms.inc");
+	static_assert(sizeof(FVkParams) == 160, "must match uniforms.inc");
 	Destroy();
 	FVkImpl *impl = new FVkImpl();	// [Karto] all 0, so that Shutdown can always be used
 	try
@@ -406,10 +409,10 @@ void FVkImpl::Init(void *window, int w, int h, bool debug)
 	poolinfo.queueFamilyIndex = device->GraphicsFamily;
 	Check(vkCreateCommandPool(dev, &poolinfo, NULL, &pool), "vkCreateCommandPool");
 
-	FVkRing *rings[] = { &uniforms, &lights, &staging };
-	const VkBufferUsageFlags usages[] = { VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_BUFFER_USAGE_TRANSFER_SRC_BIT };
-	const VkDeviceSize sizes[] = { UNIFORM_CHUNK, LIGHT_CHUNK, STAGING_CHUNK };
-	for (int i = 0; i < 3; i++)
+	FVkRing *rings[] = { &uniforms, &lights, &staging, &records, &instances };
+	const VkBufferUsageFlags usages[] = { VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT };
+	const VkDeviceSize sizes[] = { UNIFORM_CHUNK, LIGHT_CHUNK, STAGING_CHUNK, RECORD_CHUNK, INSTANCE_CHUNK };
+	for (int i = 0; i < int(countof(rings)); i++)
 	{
 		rings[i]->usage = usages[i];
 		rings[i]->chunksize = sizes[i];
@@ -424,6 +427,7 @@ void FVkImpl::Init(void *window, int w, int h, bool debug)
 	const std::string version = "#version 450\n", inc = ReadShader("uniforms.inc"), vp = ReadShader("main.vp");
 	vertexshader = Compile(ShaderType::Vertex, "main.vp", { version, inc, vp });
 	vertexshaderclip = Compile(ShaderType::Vertex, "main.vp", { version, "#define CLIPPLANES 8\n", inc, vp });
+	spriteshader = Compile(ShaderType::Vertex, "main.vp", { version, "#define SPRITES\n", inc, vp });
 
 	VkPipelineCacheCreateInfo cacheinfo = { VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO };
 	Check(vkCreatePipelineCache(dev, &cacheinfo, NULL, &pipelinecache), "vkCreatePipelineCache");
@@ -482,8 +486,8 @@ void FVkImpl::Shutdown()
 	{
 		if (buffers[i].buffer != VK_NULL_HANDLE) vmaDestroyBuffer(allocator, buffers[i].buffer, buffers[i].allocation);
 	}
-	FVkRing *rings[] = { &uniforms, &lights, &staging };
-	for (int i = 0; i < 3; i++)
+	FVkRing *rings[] = { &uniforms, &lights, &staging, &records, &instances };
+	for (int i = 0; i < int(countof(rings)); i++)
 	{
 		if (rings[i]->current != NULL) rings[i]->old.push_back(rings[i]->current);
 		for (size_t j = 0; j < rings[i]->old.size(); j++)
@@ -497,6 +501,7 @@ void FVkImpl::Shutdown()
 	for (size_t i = 0; i < shaders.size(); i++) vkDestroyShaderModule(dev, shaders[i].module, NULL);
 	vkDestroyShaderModule(dev, vertexshader, NULL);
 	vkDestroyShaderModule(dev, vertexshaderclip, NULL);
+	vkDestroyShaderModule(dev, spriteshader, NULL);
 	for (size_t i = 0; i < querypools.size(); i++) vkDestroyQueryPool(dev, querypools[i], NULL);
 	for (size_t i = 0; i < samplers.size(); i++) vkDestroySampler(dev, samplers[i].sampler, NULL);
 	for (size_t i = 0; i < setpools.size(); i++) vkDestroyDescriptorPool(dev, setpools[i], NULL);
@@ -548,10 +553,10 @@ void FVkImpl::CreateLayouts()
 
 	info.bindingCount = 1;
 	bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-	bindings[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 	Check(vkCreateDescriptorSetLayout(dev, &info, NULL, &lightlayout), "vkCreateDescriptorSetLayout");
 
 	bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+	bindings[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 	Check(vkCreateDescriptorSetLayout(dev, &info, NULL, &texturelayout), "vkCreateDescriptorSetLayout");
 
 	VkDescriptorSetLayout sets[2 + FVulkanRenderer::TEXTURE_UNITS] = { uniformlayout, lightlayout };
@@ -1059,9 +1064,9 @@ VkDeviceSize FVkImpl::Allocate(FVkRing &ring, VkDeviceSize size, VkDeviceSize al
 			FVkChunk *chunk = ring.current = new FVkChunk;
 			chunk->size = MAX(ring.chunksize, size);
 			CreateMappedBuffer(chunk->size, ring.usage, false, chunk->buffer, chunk->allocation, chunk->map);
-			if (&ring != &staging)
+			if (&ring != &staging && &ring != &instances)
 			{
-				const bool light = &ring == &lights;
+				const bool light = &ring != &uniforms;
 				chunk->set = AllocateSet(light ? lightlayout : uniformlayout);
 				const VkDescriptorBufferInfo infos[] = { { chunk->buffer, 0, light ? VK_WHOLE_SIZE : sizeof(FVkMatrices) }, { chunk->buffer, 0, sizeof(FVkParams) } };
 				VkWriteDescriptorSet write = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
@@ -1449,6 +1454,19 @@ float *FVulkanRenderer::NewLights(unsigned int count)
 	return (float *)(d->lights.current->map + pos);
 }
 
+char *FVulkanRenderer::NewSpriteRecords(unsigned int size, int &base)
+{
+	const VkDeviceSize pos = d->Allocate(d->records, size, 16);
+	base = int(pos / 16);
+	return d->records.current->map + pos;
+}
+
+FVkSprite *FVulkanRenderer::NewSprites(unsigned int count)
+{
+	d->instancepos = d->Allocate(d->instances, VkDeviceSize(count) * sizeof(FVkSprite), sizeof(FVkSprite));
+	return (FVkSprite *)(d->instances.current->map + d->instancepos);
+}
+
 //==========================================================================
 
 static int PackBlend(int factor)
@@ -1517,13 +1535,16 @@ enum
 	KEY_DEPTHCLAMP = 52,
 	KEY_COLORMASK = 53,
 	KEY_CLIPPLANES = 54,
+
+	TOPOLOGY_SPRITES = VK_PRIMITIVE_TOPOLOGY_LINE_STRIP,	// [Karto] nothing else uses this one
 };
 
 uint64_t FVkImpl::PipelineKey(int primtype) const
 {
 	const unsigned int bits = gl_State.mBits;
 	uint64_t key = uint64_t(shader) << KEY_SHADER;
-	key |= uint64_t(primtype == GL_LINES ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST : primtype == GL_POINTS ? VK_PRIMITIVE_TOPOLOGY_POINT_LIST : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST) << KEY_TOPOLOGY;
+	key |= uint64_t(primtype == GL_LINES ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST : primtype == GL_POINTS ? VK_PRIMITIVE_TOPOLOGY_POINT_LIST :
+		primtype == GL_TRIANGLE_STRIP ? TOPOLOGY_SPRITES : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST) << KEY_TOPOLOGY;
 	key |= uint64_t(PackBlend(blendsrc)) << KEY_BLENDSRC;
 	key |= uint64_t(PackBlend(blenddst)) << KEY_BLENDDST;
 	key |= uint64_t(PackBlendOp(blendeq)) << KEY_BLENDOP;
@@ -1558,13 +1579,15 @@ VkPipeline FVkImpl::CreatePipeline(uint64_t key)
 	const VkSpecializationInfo constants = { 1, &entry, sizeof(int), &alphatest };
 	VkPipelineShaderStageCreateInfo stages[2] = { { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO }, { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO } };
 	stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-	stages[0].module = FIELD(KEY_CLIPPLANES, 1) ? vertexshaderclip : vertexshader;
+	const bool sprites = FIELD(KEY_TOPOLOGY, 2) == TOPOLOGY_SPRITES;
+	stages[0].module = sprites ? spriteshader : FIELD(KEY_CLIPPLANES, 1) ? vertexshaderclip : vertexshader;
 	stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
 	stages[1].module = shaders[FIELD(KEY_SHADER, 16)].module;
 	stages[1].pSpecializationInfo = &constants;
 	stages[0].pName = stages[1].pName = "main";
 
-	const VkVertexInputBindingDescription binding = { 0, 64, VK_VERTEX_INPUT_RATE_VERTEX };
+	const VkVertexInputBindingDescription binding = { 0, 64, VK_VERTEX_INPUT_RATE_VERTEX }, spritebinding = { 0, sizeof(FVkSprite), VK_VERTEX_INPUT_RATE_INSTANCE };
+	const VkVertexInputAttributeDescription spriteattributes[] = { { 0, 0, VK_FORMAT_R32G32_SFLOAT, 0 }, { 1, 0, VK_FORMAT_R32_SINT, 8 } };
 	const VkVertexInputAttributeDescription attributes[] =
 	{
 		{ 0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0 },
@@ -1577,12 +1600,12 @@ VkPipeline FVkImpl::CreatePipeline(uint64_t key)
 	};
 	VkPipelineVertexInputStateCreateInfo input = { VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
 	input.vertexBindingDescriptionCount = 1;
-	input.pVertexBindingDescriptions = &binding;
-	input.vertexAttributeDescriptionCount = countof(attributes);
-	input.pVertexAttributeDescriptions = attributes;
+	input.pVertexBindingDescriptions = sprites ? &spritebinding : &binding;
+	input.vertexAttributeDescriptionCount = sprites ? countof(spriteattributes) : countof(attributes);
+	input.pVertexAttributeDescriptions = sprites ? spriteattributes : attributes;
 
 	VkPipelineInputAssemblyStateCreateInfo assembly = { VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
-	assembly.topology = VkPrimitiveTopology(FIELD(KEY_TOPOLOGY, 2));
+	assembly.topology = sprites ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP : VkPrimitiveTopology(FIELD(KEY_TOPOLOGY, 2));
 
 	VkPipelineViewportStateCreateInfo viewport = { VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO };
 	viewport.viewportCount = viewport.scissorCount = 1;
@@ -1728,7 +1751,7 @@ void FVulkanRenderer::SetBlend(int src, int dst, int equation, int alphafunc)
 	d->alphafunc = alphafunc;
 }
 
-void FVkImpl::PrepareDraw(int primtype)
+void FVkImpl::PrepareDraw(int primtype, const FVkRing &storage)
 {
 	BeginPass();
 	const VkCommandBuffer cmd = current.commands;
@@ -1813,9 +1836,9 @@ void FVkImpl::PrepareDraw(int primtype)
 		lastoffsets[1] = offsets[1];
 		vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &lastsets[0], 2, offsets);
 	}
-	if (lastsets[1] != lights.current->set.set)
+	if (lastsets[1] != storage.current->set.set)
 	{
-		lastsets[1] = lights.current->set.set;
+		lastsets[1] = storage.current->set.set;
 		vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1, 1, &lastsets[1], 0, NULL);
 	}
 	for (int i = 0; i < FVulkanRenderer::TEXTURE_UNITS; i++) BindTextureSet(i);
@@ -1824,7 +1847,7 @@ void FVkImpl::PrepareDraw(int primtype)
 void FVulkanRenderer::Draw(int primtype, unsigned int vertexbuffer, unsigned int indexbuffer, const int *counts, const void *const *offsets, unsigned int ranges)
 {
 	if (d->shader < 0) return;
-	d->PrepareDraw(primtype);
+	d->PrepareDraw(primtype, d->lights);
 	const VkCommandBuffer cmd = d->current.commands;
 	const VkBuffer vertices = d->buffers[vertexbuffer].buffer, indices = d->buffers[indexbuffer].buffer;
 	if (vertices != d->lastvertices)
@@ -1839,6 +1862,21 @@ void FVulkanRenderer::Draw(int primtype, unsigned int vertexbuffer, unsigned int
 		vkCmdBindIndexBuffer(cmd, indices, 0, VK_INDEX_TYPE_UINT32);
 	}
 	for (unsigned int i = 0; i < ranges; i++) vkCmdDrawIndexed(cmd, counts[i], 1, uint32_t(size_t(offsets[i]) / sizeof(uint32_t)), 0, 0);
+}
+
+void FVulkanRenderer::DrawSprites(unsigned int first, unsigned int count)
+{
+	if (d->shader < 0) return;
+	// [Karto] Sprites get their light with the color, so their shader doesn't need the lights.
+	d->PrepareDraw(GL_TRIANGLE_STRIP, d->records);
+	const VkBuffer vertices = d->instances.current->buffer;
+	if (vertices != d->lastvertices)
+	{
+		const VkDeviceSize offset = 0;
+		d->lastvertices = vertices;
+		vkCmdBindVertexBuffers(d->current.commands, 0, 1, &vertices, &offset);
+	}
+	vkCmdDraw(d->current.commands, 4, count, 0, uint32_t(d->instancepos / sizeof(FVkSprite)) + first);
 }
 
 //==========================================================================

@@ -332,6 +332,10 @@ public:
 	AActor * actor;
 	particle_t * particle;
 
+	bool cacheable;
+	angle_t viewangle;
+	float leftfac, rightfac;
+
 	void SplitSprite(sector_t * frontsector, bool translucent);
 	void SetLowerParam();
 	void GetCorners(float (&corners)[4][3]) const;
@@ -345,6 +349,7 @@ public:
 	void Prefetch() const;
 	void PrefetchActor() const;
 	bool UsesXYBillboard() const;
+	bool IsCacheable(sector_t *sector, sector_t *rendersector) const;
 	bool AllowColorBlending() const;
 	int PremultipliedTextureMode() const;
 	void PutSprite(bool translucent);
@@ -355,6 +360,14 @@ public:
 
 	// Lines start-end and fdiv must intersect.
 	double CalcIntersectionVertex(GLWall * w2);
+};
+
+struct FSpritePick
+{
+	int depth;
+	int index;
+	int record;
+	float x, y;
 };
 
 inline float Dist2(float x1,float y1,float x2,float y2)

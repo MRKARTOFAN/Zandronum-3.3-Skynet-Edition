@@ -1,0 +1,103 @@
+#ifndef __GL_SPRITECACHE_H
+#define __GL_SPRITECACHE_H
+
+#include "gl/scene/gl_wall.h"
+#include "gl/renderer/gl_batch.h"
+
+struct FVkSprite;
+
+//==========================================================================
+//
+// [Karto] Nothing about a sprite changes between two tics except its
+// interpolated position and the direction it's seen from. So the first frame
+// after a tic remembers what it worked out, and the ones after that only need
+// the order. Sprites for which this isn't true always go the normal way.
+//
+//==========================================================================
+
+// [Karto] Must be the same as in shaders/vulkan/main.vp.
+struct FSpriteRecord
+{
+	float leftfac, rightfac;
+	float z1, z2;
+	float ul, ur, vt, vb;
+	FBatchAttributes attributes;
+	int renderclass;
+};
+
+class FSpriteCache
+{
+	struct FEntry
+	{
+		AActor *thing;
+		int record;
+		int mapsection;
+		fixed_t x, y;
+		fixed_t prevx, prevy, dx, dy;
+		float first[2], last[2];	// [Karto] it looks the same between these directions
+	};
+
+	struct FSectorEntries
+	{
+		unsigned serial, view;
+		unsigned start, count;
+		bool made;
+	};
+
+	struct FRenderClass
+	{
+		const void *texture;
+		int mode, shader, colormap;
+		PalEntry fade;
+		unsigned drawserial, flushcount;
+	};
+
+	unsigned mSerial, mView, mDrawSerial;
+	bool mActive;
+	float mViewVector[2];
+	TArray<FSectorEntries> mSectors;
+	TArray<FEntry> mEntries;
+	TArray<FEntry> mRecordEntries;
+	TArray<FSpriteRecord> mRecords;
+	TArray<GLSprite> mSprites;
+	TArray<FRenderClass> mClasses;
+
+	bool mOnCard;
+	FSpriteRecord *mCardRecords;
+	unsigned mCardUsed, mCardSize;
+	int mCardBase;
+	FVkSprite *mCardSprites;
+	unsigned mNumCardSprites, mRunStart;
+	int mCurrentClass;
+
+	void MakeEntries(FSectorEntries &se, sector_t *sector);
+
+public:
+	FSpriteCache();
+
+	void BeginView(bool active);
+	bool IsActive() const { return mActive; }
+
+	// [Karto] Can be called by any thread.
+	bool HasSector(sector_t *sector) const
+	{
+		if (!mActive || (unsigned)sector->sectornum >= mSectors.Size()) return false;
+		const FSectorEntries &se = mSectors[sector->sectornum];
+		return se.serial == mSerial && se.view != mView;
+	}
+	bool AddSector(sector_t *sector, TArray<FSpritePick> &picks);
+
+	int GetClass(const GLSprite *sprite, int mode);
+	void ClassIsSet(int renderclass);
+	void Store(const GLSprite *sprite, int renderclass, float ul, float ur, float vt, float vb);
+
+	void BeginDraw(unsigned maxpicks);
+	void EndRun();
+	int RenderClass(const FSpritePick &pick) const { return mRecords[pick.record].renderclass; }
+	void GetSprite(const FSpritePick &pick, GLSprite &sprite) const;
+	void Draw(const FSpritePick &pick);
+};
+
+extern FSpriteCache gl_SpriteCache;
+
+#endif

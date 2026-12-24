@@ -50,6 +50,7 @@
 #include "gl/data/gl_data.h"
 #include "gl/scene/gl_drawinfo.h"
 #include "gl/scene/gl_spritegroup.h"
+#include "gl/scene/gl_spritecache.h"
 #include "gl/scene/gl_portal.h"
 #include "gl/dynlights/gl_lightbuffer.h"
 #include "gl/renderer/gl_lightdata.h"
@@ -105,6 +106,7 @@ void GLDrawList::Reset()
 	flats.Clear();
 	sprites.Clear();
 	drawitems.Clear();
+	picks.Clear();
 	hasmodels=false;
 }
 
@@ -613,29 +615,27 @@ struct FSpriteSortFarFirst
 	}
 };
 
-// Gives the same order as std::stable_sort with FSpriteSortFarFirst, but in linear time. The sprites normally
-// come in the order of their index, so only the depth is left to sort by. Returns false if they don't.
-static bool SortSpriteKeys(TArray<FSpriteSortKey> &keys, bool oldorder)
+struct FDepthKey
 {
-	struct FKey { unsigned int depth, item; };
-	static TArray<FKey> items, moreitems;
-	static TArray<FSpriteSortKey> sorted;
-	const unsigned int n = keys.Size();
+	unsigned int depth, item;
+
+	void Set(int d, unsigned int i)
+	{
+		depth = ~((unsigned int)d ^ 0x80000000u);
+		item = i;
+	}
+};
+
+// [Karto] What's equally far away must stay in the same order. Returns where the result is.
+static FDepthKey *SortByDepth(FDepthKey *from, FDepthKey *to, unsigned int n)
+{
 	const int BITS = 11, SIZE = 1 << BITS;
 	unsigned int counts[3][SIZE];
 
-	if (n < 256) return false;
-	items.Resize(n);
-	moreitems.Resize(n);
-	sorted.Resize(n);
-	FKey *from = &items[0], *to = &moreitems[0];
 	memset(counts, 0, sizeof(counts));
 	for (unsigned int i = 0; i < n; i++)
 	{
-		if (i > 0 && keys[i].index <= keys[i - 1].index) return false;
-		const FKey key = { ~((unsigned int)keys[i].depth ^ 0x80000000u), i };
-		from[oldorder ? i : n - 1 - i] = key;
-		for (int pass = 0; pass < 3; pass++) counts[pass][(key.depth >> (pass * BITS)) & (SIZE - 1)]++;
+		for (int pass = 0; pass < 3; pass++) counts[pass][(from[i].depth >> (pass * BITS)) & (SIZE - 1)]++;
 	}
 	for (int pass = 0; pass < 3; pass++)
 	{
@@ -651,7 +651,28 @@ static bool SortSpriteKeys(TArray<FSpriteSortKey> &keys, bool oldorder)
 		for (unsigned int i = 0; i < n; i++) to[counts[pass][(from[i].depth >> shift) & (SIZE - 1)]++] = from[i];
 		swapvalues(from, to);
 	}
-	for (unsigned int i = 0; i < n; i++) sorted[i] = keys[from[i].item];
+	return from;
+}
+
+// Gives the same order as std::stable_sort with FSpriteSortFarFirst. The sprites normally come in the order of their
+// index, so only the depth is left to sort by. Returns false if they don't.
+static bool SortSpriteKeys(TArray<FSpriteSortKey> &keys, bool oldorder)
+{
+	static TArray<FDepthKey> items, moreitems;
+	static TArray<FSpriteSortKey> sorted;
+	const unsigned int n = keys.Size();
+
+	if (n < 256) return false;
+	items.Resize(n);
+	moreitems.Resize(n);
+	sorted.Resize(n);
+	for (unsigned int i = 0; i < n; i++)
+	{
+		if (i > 0 && keys[i].index <= keys[i - 1].index) return false;
+		items[oldorder ? i : n - 1 - i].Set(keys[i].depth, i);
+	}
+	const FDepthKey *result = SortByDepth(&items[0], &moreitems[0], n);
+	for (unsigned int i = 0; i < n; i++) sorted[i] = keys[result[i].item];
 	memcpy(&keys[0], &sorted[0], n * sizeof(FSpriteSortKey));
 	return true;
 }
@@ -880,6 +901,19 @@ void GLDrawList::DoDrawSorted(SortNode * head)
 //==========================================================================
 void GLDrawList::DrawSorted()
 {
+	if (picks.Size() > 0)
+	{
+		gl_Batch.Begin();
+		const bool done = DrawPicks();
+		gl_Batch.End();
+		if (done) return;
+		for (unsigned int i = 0; i < picks.Size(); i++)
+		{
+			GLSprite sprite;
+			gl_SpriteCache.GetSprite(picks[i], sprite);
+			AddSprite(&sprite);
+		}
+	}
 	if (drawitems.Size()==0) return;
 
 	if (!sorted)
@@ -891,6 +925,72 @@ void GLDrawList::DrawSorted()
 	DoDrawSorted(sorted);
 	DrawPendingSprites();
 	gl_Batch.End();
+}
+
+//==========================================================================
+
+bool GLDrawList::DrawPicks()
+{
+	if (!gl_Batch.IsActive() || GLRenderer->mStereoView || hasmodels || walls.Size() > 0 || flats.Size() > 0) return false;
+
+	static TArray<FDepthKey> items, moreitems;
+	const unsigned int n = picks.Size() + sprites.Size();
+	items.Resize(n);
+	moreitems.Resize(n);
+	const bool oldorder = !!(i_compatflags & COMPATF_SPRITESORT);
+	for (unsigned int i = 0, pick = 0, sprite = 0; i < n; i++)
+	{
+		FDepthKey &key = items[oldorder ? i : n - 1 - i];
+		if (sprite == sprites.Size() || (pick < picks.Size() && picks[pick].index < sprites[sprite].index))
+		{
+			key.Set(picks[pick].depth, pick);
+			pick++;
+		}
+		else
+		{
+			if (sprite > 0 && sprites[sprite].index <= sprites[sprite - 1].index) return false;
+			key.Set(sprites[sprite].depth, picks.Size() + sprite);
+			sprite++;
+		}
+	}
+	const FDepthKey *result = SortByDepth(&items[0], &moreitems[0], n);
+
+	// [Karto] The sprite grouper needs real sprites.
+	unsigned int breaks = 0;
+	for (unsigned int i = 0, last = ~0u; i < n; i++)
+	{
+		if (result[i].item >= picks.Size()) continue;
+		const unsigned int renderclass = gl_SpriteCache.RenderClass(picks[result[i].item]);
+		breaks += renderclass != last;
+		last = renderclass;
+	}
+	if (breaks * FSpriteGrouper::MIN_RUN >= n && n >= FSpriteGrouper::MIN_SPRITES) return false;
+
+	RenderSprite.Clock();
+	GLSprite::BeginRuns();
+	gl_SpriteCache.BeginDraw(picks.Size());
+	for (unsigned int i = 0; i < n; i++)
+	{
+		const unsigned int item = result[i].item;
+		if (item < picks.Size())
+		{
+			// [Karto] The last one leaves the render state behind as if all had been drawn normally.
+			if (i + 1 == n)
+			{
+				gl_SpriteCache.EndRun();
+				gl_SpriteCache.BeginDraw(0);
+			}
+			gl_SpriteCache.Draw(picks[item]);
+		}
+		else
+		{
+			GLSprite &sprite = sprites[item - picks.Size()];
+			gl_SpriteCache.EndRun();
+			if (i + 1 == n || !sprite.DrawInRun()) sprite.Draw(GLPASS_TRANSLUCENT);
+		}
+	}
+	RenderSprite.Unclock();
+	return true;
 }
 
 //==========================================================================

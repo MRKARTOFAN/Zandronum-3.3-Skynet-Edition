@@ -916,6 +916,7 @@ if( NOT NO_GL )
 		gl/scene/gl_walls.cpp
 		gl/scene/gl_sprite.cpp
 		gl/scene/gl_spritegroup.cpp
+		gl/scene/gl_spritecache.cpp
 		gl/scene/gl_skydome.cpp
 		gl/scene/gl_renderhacks.cpp
 		gl/scene/gl_weapon.cpp

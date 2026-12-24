@@ -10,6 +10,7 @@ EXTERN_CVAR(Bool, gl_lights)
 
 bool gl_LinkQueuedLights();	// true if any list changed
 void gl_UpdateSpriteLights(bool relinked);
+unsigned gl_SpriteLightFrame();
 EXTERN_CVAR(Bool, gl_attachedlights)
 
 class ADynamicLight;

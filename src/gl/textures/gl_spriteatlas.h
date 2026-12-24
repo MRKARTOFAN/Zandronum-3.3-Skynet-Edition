@@ -84,6 +84,7 @@ public:
 	~FSpriteAtlas();
 
 	static bool IsEnabled();
+	int Generation() const { return mGeneration; }
 
 	// translation is the internal translation, as FGLTexture::BindPatch gets it.
 	bool Get(FGLTexture *tex, int translation, FSpriteAtlasEntry &entry);

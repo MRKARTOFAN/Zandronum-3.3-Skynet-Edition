@@ -282,14 +282,15 @@ class FRenderBatch
 	float mSavedGlow[2];
 
 	// [Karto] The position doesn't go through mCurrent, because copying it all right after a part was written is slow.
-	void SetVertex(FBatchVertex &vertex, float x, float z, float y, float u, float v)
+	void SetVertex(FBatchVertex &vertex, float x, float z, float y, float u, float v) { SetVertex(vertex, x, z, y, u, v, mCurrent); }
+	void SetVertex(FBatchVertex &vertex, float x, float z, float y, float u, float v, const FBatchAttributes &attributes)
 	{
 		vertex.x = x;
 		vertex.z = z;
 		vertex.y = y;
 		vertex.u = u;
 		vertex.v = v;
-		static_cast<FBatchAttributes &>(vertex) = mCurrent;
+		static_cast<FBatchAttributes &>(vertex) = attributes;
 	}
 
 	bool IsDirect() const { return !mActive && !gl.vulkan; }
@@ -422,7 +423,8 @@ public:
 	void EndPrimitive();
 
 	// A rectangle that needs the same render state as the last primitive. What was requested since then is ignored.
-	void AddQuad(const float (&corners)[4][3], float ul, float ur, float vt, float vb);
+	void AddQuad(const float (&corners)[4][3], float ul, float ur, float vt, float vb, const FBatchAttributes &attributes);
+	const FBatchAttributes &CurrentAttributes() const { return mCurrent; }
 
 	// Changes when the render state has changed since a primitive was added, but not only then.
 	unsigned int FlushCount() const { return mFlushCount; }

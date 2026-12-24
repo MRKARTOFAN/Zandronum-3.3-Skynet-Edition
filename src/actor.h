@@ -1250,6 +1250,11 @@ public:
 		float color[3];
 		bool changed;
 	} SpriteLight;
+	struct
+	{
+		unsigned serial;
+		int index;
+	} SpriteRecord;
 
 	// ThingIDs
 	static void ClearTIDHashes ();

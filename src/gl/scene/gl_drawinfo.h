@@ -97,6 +97,7 @@ struct GLDrawList
 	TArray<GLWall> walls;
 	TArray<GLFlat> flats;
 	TArray<GLSprite> sprites;
+	TArray<FSpritePick> picks;
 	TArray<GLDrawItem> drawitems;
 	bool hasmodels;		// some of the sprites are models
 	int SortNodeStart;
@@ -140,6 +141,7 @@ public:
 	void DoDrawSorted(SortNode * node);
 	void DrawSortedItem(int index);
 	void DrawPendingSprites();
+	bool DrawPicks();
 	void DrawSorted();
 	void Draw(int pass);
 	

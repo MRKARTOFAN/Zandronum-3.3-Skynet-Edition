@@ -38,6 +38,14 @@ struct FVkParams
 	int lightbase;
 	int textured;
 	int padding;
+	float viewvector[2];		// [Karto] sprites are at a right angle to it
+	float padding2[2];
+};
+
+struct FVkSprite
+{
+	float x, y;
+	int record;					// [Karto] in units of 16 bytes
 };
 
 class FVulkanRenderer
@@ -84,6 +92,10 @@ public:
 	// [Karto] Each range is a number of indices and the offset of the first one in bytes.
 	void SetBlend(int src, int dst, int equation, int alphafunc);
 	void Draw(int primtype, unsigned int vertexbuffer, unsigned int indexbuffer, const int *counts, const void *const *offsets, unsigned int ranges);
+
+	char *NewSpriteRecords(unsigned int size, int &base);
+	FVkSprite *NewSprites(unsigned int count);
+	void DrawSprites(unsigned int first, unsigned int count);
 
 	unsigned int GenQuery();
 	void BeginQuery(unsigned int id);

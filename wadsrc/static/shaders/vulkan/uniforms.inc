@@ -24,4 +24,5 @@ layout(set = 0, binding = 1, std140) uniform Params
 	float vk_AlphaThreshold;
 	int vk_LightBase;
 	int vk_Textured;
+	vec2 viewvector;
 };

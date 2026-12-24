@@ -51,6 +51,7 @@
 #include "gl/data/gl_vertexbuffer.h"
 #include "gl/scene/gl_clipper.h"
 #include "gl/scene/gl_portal.h"
+#include "gl/scene/gl_spritecache.h"
 #include "gl/scene/gl_wall.h"
 #include "gl/textures/gl_material.h"
 #include "gl/utility/gl_clock.h"
@@ -719,7 +720,7 @@ class FSetupThread
 
 	static bool HelperCanDo(const FSetupJob &job)
 	{
-		if (job.type == FSetupJob::Sprites) return true;
+		if (job.type == FSetupJob::Sprites) return job.frontfake || !gl_SpriteCache.HasSector(job.sub->sector);
 		return job.type == FSetupJob::Wall && !(((seg_t *)job.data)->sidedef->Flags & WALLF_POLYOBJ);
 	}
 
@@ -1127,6 +1128,7 @@ class FSetupThread
 			break;
 
 		case FSetupJob::Sprites:
+			if (gl_SpriteCache.AddSector(front, gl_drawinfo->drawlists[GLDL_TRANSLUCENT].picks)) break;
 			for (AActor * thing = job.sub->sector->thinglist; thing; thing = thing->snext)
 			{
 				GLRenderer->ProcessSprite(thing, front);
@@ -1739,7 +1741,7 @@ static inline void RenderThings(FWalker &w, subsector_t * sub, sector_t * sector
 			SetupThread->NewJob(w.stream, FSetupJob::Sprites, sub, sec, sector, fakearea, NULL);
 			SetupThread->Publish(w.stream);
 		}
-		else
+		else if (!gl_SpriteCache.AddSector(sector, gl_drawinfo->drawlists[GLDL_TRANSLUCENT].picks))
 		{
 			// Handle all things in sector.
 			for (AActor * thing = sec->thinglist; thing; thing = thing->snext)

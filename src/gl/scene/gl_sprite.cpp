@@ -56,6 +56,8 @@
 #include "gl/dynlights/gl_glow.h"
 #include "gl/scene/gl_drawinfo.h"
 #include "gl/scene/gl_portal.h"
+#include "gl/scene/gl_spritecache.h"
+#include "r_data/r_interpolate.h"
 #include "gl/models/gl_models.h"
 #include "gl/shaders/gl_shader.h"
 #include "gl/textures/gl_material.h"
@@ -225,6 +227,7 @@ struct FSpriteRunTexture
 	int translation;
 	float u0, v0, su, sv;
 	bool nobright;
+	int renderclass;
 };
 
 struct FSpriteRunFog
@@ -302,7 +305,9 @@ void GLSprite::AddToRuns(const FSpriteAtlasEntry &atlas, float threshold, float 
 		SpriteRuns[i] = run;
 	}
 	const unsigned int serial = SpriteRuns[i].serial;
-	const FSpriteRunTexture texture = { serial, gltexture, translation, atlas.u0, atlas.v0, atlas.su, atlas.sv, nobright };
+	const int renderclass = gl_SpriteCache.IsActive() ? gl_SpriteCache.GetClass(this, PremultipliedTextureMode()) : -1;
+	if (renderclass >= 0) gl_SpriteCache.ClassIsSet(renderclass);
+	const FSpriteRunTexture texture = { serial, gltexture, translation, atlas.u0, atlas.v0, atlas.su, atlas.sv, nobright, renderclass };
 	GetSpriteRunTexture(serial, gltexture, translation) = texture;
 	SpriteRunFog[i][foglevel].serial = serial;
 	memcpy(SpriteRunFog[i][foglevel].params, gl_Batch.CurrentFogParams(), sizeof(SpriteRunFog[i][foglevel].params));
@@ -318,6 +323,7 @@ void GLSprite::AddToRuns(const FSpriteAtlasEntry &atlas, float threshold, float 
 bool GLSprite::DrawInRun()
 {
 	if (actor == NULL || modelframe != NULL || gltexture == NULL) return false;
+	if (SpriteRunFlushCount != gl_Batch.FlushCount()) return false;
 	const int i = FindSpriteRun(this);
 	if (i < 0) return false;
 	const FSpriteRun &run = SpriteRuns[i];
@@ -342,7 +348,9 @@ bool GLSprite::DrawInRun()
 	gl_Batch.FogParams(fog.params[0], fog.params[1], fog.params[2]);
 	gl_Batch.SaveBlend();
 	gl_Batch.GlowDistance(run.threshold, texture.nobright ? run.mode + 4.f : run.mode);
-	gl_Batch.AddQuad(corners, texture.u0 + ul * texture.su, texture.u0 + ur * texture.su, texture.v0 + vt * texture.sv, texture.v0 + vb * texture.sv);
+	const float aul = texture.u0 + ul * texture.su, aur = texture.u0 + ur * texture.su, avt = texture.v0 + vt * texture.sv, avb = texture.v0 + vb * texture.sv;
+	if (cacheable) gl_SpriteCache.Store(this, texture.renderclass, aul, aur, avt, avb);
+	gl_Batch.AddQuad(corners, aul, aur, avt, avb, gl_Batch.CurrentAttributes());
 	gl_Batch.RestoreBlend();
 	return true;
 }
@@ -759,6 +767,20 @@ void GLSprite::SetSpriteColor(sector_t *sector, fixed_t center_y)
 //
 //==========================================================================
 
+// [Karto] Only if nothing but the interpolated x and y and the view can change until the next tic
+bool GLSprite::IsCacheable(sector_t *sector, sector_t *rendersector) const
+{
+	if (!gl_SpriteCache.IsActive() || GLRenderer->mCurrentPortal != NULL || rendersector != sector || sector != &sectors[sector->sectornum] || sector != actor->Sector) return false;
+	if (actor->z != actor->PrevZ || (actor->flags2 & MF2_FLOATBOB) || (actor->flags & MF_MISSILE) || RenderStyle.BlendOp != STYLEOP_Add) return false;
+	if (sector->heightsec != NULL || sector->e->XFloor.ffloors.Size() > 0 || (sector->floorplane.a | sector->floorplane.b | sector->ceilingplane.a | sector->ceilingplane.b) != 0) return false;
+	for (int i = 0; i < 4; i++)
+	{
+		if ((DInterpolation *)sector->interpolations[i] != NULL) return false;
+	}
+	FTexture *floor = TexMan[sector->GetTexture(sector_t::floor)];
+	return floor == NULL || !floor->isGlowing();
+}
+
 void GLSprite::Process(AActor* thing,sector_t * sector)
 {
 	sector_t rs;
@@ -813,6 +835,7 @@ void GLSprite::Process(AActor* thing,sector_t * sector)
 	// [RH] Interpolate the sprite's position to make it look smooth
 	// [AK] Don't do this if the game is supposed to be paused but the console
 	// is still interpolated. Otherwise, any moving sprites will appear jittery.
+	cacheable = false;
 	const fixed_t ticFracToUse = C_ShouldForceInterpolation() ? FRACUNIT : r_TicFrac;
 	fixed_t thingx = thing->PrevX + FixedMul (ticFracToUse, thing->x - thing->PrevX);
 	fixed_t thingy = thing->PrevY + FixedMul (ticFracToUse, thing->y - thing->PrevY);
@@ -871,6 +894,7 @@ void GLSprite::Process(AActor* thing,sector_t * sector)
 	if (!modelframe)
 	{
 		angle_t ang = R_PointToAngle(thingx, thingy);
+		viewangle = ang;
 
 		bool mirror;
 		FTextureID patch = gl_GetSpriteFrame(spritenum, thing->frame, -1, ang - thing->angle, &mirror);
@@ -915,8 +939,8 @@ void GLSprite::Process(AActor* thing,sector_t * sector)
 
 		r.Scale(FIXED2FLOAT(spritescaleX),FIXED2FLOAT(spritescaleY));
 
-		float rightfac=-r.left;
-		float leftfac=rightfac-r.width;
+		rightfac=-r.left;
+		leftfac=rightfac-r.width;
 
 		z1=z-r.top;
 		z2=z1-r.height;
@@ -1209,6 +1233,7 @@ void GLSprite::Process(AActor* thing,sector_t * sector)
 	}
 	else if (thing->Sector->e->XFloor.lightlist.Size()==0 || gl_fixedcolormap || fullbright) 
 	{
+		cacheable = IsCacheable(sector, rendersector);
 		PutSprite(hw_styleflags != STYLEHW_Solid);
 	}
 	else
@@ -1281,6 +1306,7 @@ void GLSprite::ProcessParticle (particle_t *particle, sector_t *sector)//, int s
 
 	modelframe=NULL;
 	gltexture=NULL;
+	cacheable=false;
 
 	// [BB] Load the texture for round or smooth particles
 	if (gl_particles_style)

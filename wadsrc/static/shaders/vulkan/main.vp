@@ -1,5 +1,15 @@
 // [Karto] The one vertex shader for everything. It always writes all outputs, the fragment shader takes what it needs.
 
+#ifdef SPRITES
+layout(location = 0) in vec2 a_Place;
+layout(location = 1) in int a_Record;
+
+// [Karto] Must be the same as FSpriteRecord.
+layout(set = 1, binding = 0, std430) readonly buffer Records
+{
+	vec4 vk_Records[];
+};
+#else
 layout(location = 0) in vec3 a_Position;
 layout(location = 1) in vec2 a_TexCoord;
 layout(location = 2) in vec4 a_Color;
@@ -7,6 +17,7 @@ layout(location = 3) in vec3 a_FogParams;
 layout(location = 4) in float a_LightLevel;
 layout(location = 5) in vec2 a_GlowDist;
 layout(location = 6) in float a_LightIndex;
+#endif
 
 layout(location = 0) out vec4 pixelpos;
 layout(location = 1) out vec4 fogparm;
@@ -28,6 +39,18 @@ out gl_PerVertex
 
 void main()
 {
+#ifdef SPRITES
+	vec4 size = vk_Records[a_Record], uv = vk_Records[a_Record + 1];
+	float side = (gl_VertexIndex & 1) == 0 ? size.x : size.y;
+	vec3 a_Position = vec3(a_Place.x - viewvector.y * side, gl_VertexIndex < 2 ? size.z : size.w, a_Place.y + viewvector.x * side);
+	vec2 a_TexCoord = vec2((gl_VertexIndex & 1) == 0 ? uv.x : uv.y, gl_VertexIndex < 2 ? uv.z : uv.w);
+	vec4 a_Color = vk_Records[a_Record + 2];
+	vec3 a_FogParams = vk_Records[a_Record + 3].xyz;
+	float a_LightLevel = vk_Records[a_Record + 3].w;
+	vec2 a_GlowDist = vk_Records[a_Record + 4].xy;
+	float a_LightIndex = vk_Records[a_Record + 4].z;
+#endif
+
 	vec4 worldcoord = ModelMatrix * vec4(a_Position, 1.0);
 	vec4 eyeCoordPos = ModelViewMatrix * worldcoord;
 

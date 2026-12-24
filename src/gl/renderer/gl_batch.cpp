@@ -1283,7 +1283,7 @@ void FRenderBatch::EndPrimitive()
 	if (mVertexCount >= MAX_BATCH_VERTICES || mIndexCount >= MAX_BATCH_INDICES) DoFlush();
 }
 
-void FRenderBatch::AddQuad(const float (&corners)[4][3], float ul, float ur, float vt, float vb)
+void FRenderBatch::AddQuad(const float (&corners)[4][3], float ul, float ur, float vt, float vb, const FBatchAttributes &attributes)
 {
 	if (mVertexCount == 0) PrepareVertexSpace();
 	mPrimType = GL_TRIANGLE_STRIP;
@@ -1294,7 +1294,7 @@ void FRenderBatch::AddQuad(const float (&corners)[4][3], float ul, float ur, flo
 	FBatchVertex *vertex = &mVertices[mVertexCount];
 	for (int i = 0; i < 4; i++)
 	{
-		SetVertex(vertex[i], corners[i][0], corners[i][1], corners[i][2], (i & 1) ? ur : ul, (i & 2) ? vb : vt);
+		SetVertex(vertex[i], corners[i][0], corners[i][1], corners[i][2], (i & 1) ? ur : ul, (i & 2) ? vb : vt, attributes);
 	}
 	mVertexCount += 4;
 	EndPrimitive();

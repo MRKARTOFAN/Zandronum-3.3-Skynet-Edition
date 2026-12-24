@@ -207,6 +207,11 @@ void gl_UpdateSpriteLights(bool relinked)
 	gl_spritelightframe++;
 }
 
+unsigned gl_SpriteLightFrame()
+{
+	return gl_spritelightframe;
+}
+
 static const FSubsectorSpriteLights &GetSubsectorSpriteLights(subsector_t *subsec, float lights_size)
 {
 	if (SpriteLightSubsectors.Size() != (unsigned)numsubsectors)
