@@ -72,6 +72,22 @@
 #include "team.h"
 #include "chat.h"
 
+// Single player: at most this many tics are run per frame. When game logic
+// is slower than real time (thousands of awake monsters), the game used to
+// run more and more tics per frame to catch up, so frames came further and
+// further apart. Now the time it can't keep up with is dropped instead: the
+// game runs slower than real time, frames keep coming and input stays
+// responsive. Every tic still runs in order. 0: no limit (the old way).
+CUSTOM_CVAR (Int, cl_maxcatchup, 2, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
+{
+	if (self < 0) self = 0;
+}
+
+static bool CatchUpLimited ()
+{
+	return cl_maxcatchup > 0 && NETWORK_GetState( ) == NETSTATE_SINGLE && !demoplayback && ( CLIENTDEMO_IsPlaying( ) == false );
+}
+
 EXTERN_CVAR (Int, disableautosave)
 EXTERN_CVAR (Int, autosavecount)
 
@@ -975,6 +991,8 @@ void NetUpdate (void)
 		D_ProcessEvents ();
 		if ((maketic - gametic) / ticdup >= BACKUPTICS/2-1)
 			break;			// can't hold any more
+		if (CatchUpLimited() && (maketic - gametic) / ticdup >= cl_maxcatchup)
+			break;			// see cl_maxcatchup: the rest of the time is dropped
 		
 		//Printf ("mk:%i ",maketic);
 		G_BuildTiccmd (&localcmds[maketic % LOCALCMDTICS]);
