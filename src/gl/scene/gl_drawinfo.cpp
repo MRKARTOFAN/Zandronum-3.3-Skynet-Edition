@@ -104,6 +104,7 @@ void GLDrawList::Reset()
 	flats.Clear();
 	sprites.Clear();
 	drawitems.Clear();
+	hasmodels=false;
 }
 
 
@@ -812,7 +813,7 @@ void GLDrawList::DrawSortedItem(int i)
 {
 	// The order may only be changed if this reduces the number of draw calls.
 	if (gl_Batch.IsActive() && !GLRenderer->mStereoView && 
-		drawitems[i].rendertype == GLDIT_SPRITE && sprites[drawitems[i].index].modelframe == NULL)
+		drawitems[i].rendertype == GLDIT_SPRITE && (!hasmodels || sprites[drawitems[i].index].modelframe == NULL))
 	{
 		PendingSprites.Push(drawitems[i].index);
 	}
@@ -1118,6 +1119,7 @@ void GLDrawList::AddFlat(GLFlat * flat)
 void GLDrawList::AddSprite(GLSprite * sprite)
 {	
 	//@sync-drawinfo
+	if (sprite->modelframe != NULL) hasmodels=true;
 	drawitems.Push(GLDrawItem(GLDIT_SPRITE,sprites.Push(*sprite)));
 }
 

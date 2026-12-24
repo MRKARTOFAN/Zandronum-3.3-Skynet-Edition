@@ -772,7 +772,7 @@ void GLSprite::Process(AActor* thing,sector_t * sector)
 	if (thing->snext != NULL)
 	{
 		const char *next = (const char *)thing->snext;
-		for (size_t line = myoffsetof(AActor, x) & ~63; line <= myoffsetof(AActor, frame); line += 64) PREFETCH(next + line);
+		for (size_t line = 0; line <= myoffsetof(AActor, frame); line += 64) PREFETCH(next + line);
 		PREFETCH(next + myoffsetof(AActor, scaleX));
 		PREFETCH(next + myoffsetof(AActor, Translation));
 	}
