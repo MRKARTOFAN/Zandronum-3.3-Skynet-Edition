@@ -286,12 +286,19 @@ void GLSprite::Draw(int pass)
 		gl_RenderState.SetFog(0, 0);
 	}
 
+	// Sprites in the translucent pass with different styles or alpha used to need a draw call
+	// each. With premultiplied alpha the blend settings are the same for all of them.
+	float premulthreshold = 0, premulmode = 0;
+	bool premultiply = !modelframe && pass == GLPASS_TRANSLUCENT && !foglayer && gl_spritepremultiply &&
+		gl_Batch.GetPremultiplyParams(premulthreshold, premulmode);
+	bool nobright = false;
+
 	// With the sprite atlas only the texture coordinates change from sprite to sprite.
 	float aul = ul, aur = ur, avt = vt, avb = vb;
 	if (gltexture)
 	{
 		FSpriteAtlasEntry atlas;
-		if (!modelframe && gltexture->BindSpriteAtlas(Colormap.colormap, translation, OverrideShader, atlas))
+		if (!modelframe && gltexture->BindSpriteAtlas(Colormap.colormap, translation, OverrideShader, atlas, premultiply ? &nobright : NULL))
 		{
 			aul = atlas.u0 + ul * atlas.su;
 			aur = atlas.u0 + ur * atlas.su;
@@ -307,11 +314,7 @@ void GLSprite::Draw(int pass)
 		// [BB] Billboard stuff
 		const bool drawWithXYBillboard = UsesXYBillboard();
 
-		// Sprites in the translucent pass with different styles or alpha used to need a draw call
-		// each. With premultiplied alpha the blend settings are the same for all of them.
-		float premulthreshold = 0, premulmode = 0;
-		const bool premultiply = pass == GLPASS_TRANSLUCENT && !foglayer && gl_spritepremultiply &&
-			gl_Batch.GetPremultiplyParams(premulthreshold, premulmode) && gl_RenderState.CanPremultiply();
+		premultiply = premultiply && gl_RenderState.CanPremultiply();
 		if (premultiply)
 		{
 			gl_Batch.SaveBlend();
@@ -320,7 +323,7 @@ void GLSprite::Draw(int pass)
 			gl_RenderState.BlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 			gl_RenderState.AlphaFunc(GL_GEQUAL, 0.f);
 			gl_RenderState.EnableAlphaTest(false);
-			gl_Batch.GlowDistance(premulthreshold, premulmode);
+			gl_Batch.GlowDistance(premulthreshold, nobright ? premulmode + 4.f : premulmode);
 		}
 		gl_RenderState.Apply();
 

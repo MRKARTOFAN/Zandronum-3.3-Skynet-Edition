@@ -65,7 +65,7 @@ class FSpriteGrouper
 	static bool GetCells(const GLSprite *sprite, FCellRange &range);
 	static bool IsCompatible(const GLSprite *a, const void *atex, int astyle, const GLSprite *b, const void *btex, int bstyle);
 	static unsigned int GetHash(const GLSprite *sprite, const void *texture);
-	static const void *GetTexture(const GLSprite *sprite);
+	static const void *GetTexture(const GLSprite *sprite, int style);
 
 public:
 	// items are indices into sprites, the array will be reordered.
