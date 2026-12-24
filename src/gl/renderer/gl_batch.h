@@ -197,6 +197,16 @@ class FRenderBatch
 	bool mActive;
 	bool mArraysBound;
 
+	// [Karto] Mapping a buffer for each batch makes some drivers wait for their own thread each time. So there are two
+	// that stay mapped and take turns, if the driver can do that. The fence tells when the card is done with one.
+	struct FMappedBuffer
+	{
+		unsigned int buffer;
+		char *map;
+		GLsync fence;
+	};
+	FMappedBuffer mMappedVertices[2], mMappedIndices[2];
+
 	unsigned int mVertexBuffer, mIndexBuffer;
 	unsigned int mVertexPos, mIndexPos;		// Write positions inside the buffers
 
@@ -265,6 +275,9 @@ class FRenderBatch
 	void ApplyBlendState();
 	void BindArrays();
 	void UnbindArrays();
+	bool CreateMappedBuffers(unsigned int target, unsigned int size, FMappedBuffer *buffers);
+	void DeleteMappedBuffers(FMappedBuffer *buffers);
+	void RestartBuffer(unsigned int target);
 	void Upload(unsigned int target, unsigned int offset, unsigned int size, const void *data);
 	void DoFlush();
 	void DoFlushStream();
@@ -385,6 +398,13 @@ public:
 	}
 
 	void EndPrimitive();
+
+	// A rectangle that needs the same render state as the last primitive. What was requested since then is ignored.
+	void AddQuad(const float (&corners)[4][3], float ul, float ur, float vt, float vb);
+
+	// Changes when the render state has changed since a primitive was added, but not only then.
+	unsigned int FlushCount() const { return mFlushCount; }
+	const float *CurrentFogParams() const { return mCurrent.fogparams; }
 
 	// Render state. These are only called by FRenderState and return false if the caller has to set the state itself.
 	bool BlendFunc(int src, int dst);
