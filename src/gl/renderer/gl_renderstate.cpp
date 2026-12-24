@@ -271,7 +271,6 @@ bool FRenderState::ApplyShader()
 
 //==========================================================================
 //
-// The same with Vulkan, where all shaders have the same uniforms
 //
 //==========================================================================
 

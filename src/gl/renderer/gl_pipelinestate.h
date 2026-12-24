@@ -12,22 +12,18 @@
 #include "gl/system/gl_interface.h"
 
 //==========================================================================
-//
-// The renderer must set all of this here and never with OpenGL directly.
+// [Karto] The renderer must set all of this here and never with OpenGL directly.
 // With OpenGL it's passed on at once. With Vulkan there is no such state, it's
 // part of a pipeline or a buffer, so it's only stored until the next draw.
-//
-// The functions work like the OpenGL functions of the same name and take the
-// same constants.
 //
 //==========================================================================
 
 struct FMatrix
 {
-	float m[16];	// by columns
+	float m[16];	// [Karto] by columns
 
 	void SetIdentity();
-	void Multiply(const float *other);	// this = this * other
+	void Multiply(const float *other);
 };
 
 enum EStateBits
@@ -39,7 +35,7 @@ enum EStateBits
 	STB_DEPTHCLAMP = 16,
 	STB_SCISSORTEST = 32,
 	STB_MULTISAMPLE = 64,
-	STB_CLIPPLANE0 = 256,	// and the ones above for the other planes
+	STB_CLIPPLANE0 = 256,
 };
 
 class FPipelineState
@@ -47,7 +43,6 @@ class FPipelineState
 public:
 	enum { MAX_CLIPPLANES = 8, NUM_TEXTUREMATRICES = 8 };
 
-	// Everything that's part of a Vulkan pipeline
 	unsigned int mBits;
 	bool mDepthMask;
 	bool mColorMask;
@@ -60,8 +55,8 @@ public:
 	int mViewport[4];
 	int mScissor[4];
 	float mClearColor[4];
-	float mClipPlanes[MAX_CLIPPLANES][4];	// in eye coordinates
-	unsigned int mMatrixChange;				// goes up whenever a matrix may have changed
+	float mClipPlanes[MAX_CLIPPLANES][4];	// [Karto] in eye coordinates
+	unsigned int mMatrixChange;
 
 	FPipelineState();
 
@@ -128,27 +123,24 @@ public:
 	void Clear(int buffers);
 	void ClipPlane(int plane, const double *equation);
 
-	// Textures, always for the active texture unit
 	void ActiveTexture(int unit);
 	unsigned int GenTexture();
 	void DeleteTexture(unsigned int texture);
 	void BindTexture(unsigned int texture);
 	void TexParameter(int parameter, int value);
-	void TexImage(int format, int w, int h, bool mipmap, const void *data);	// data is always RGBA
+	void TexImage(int format, int w, int h, bool mipmap, const void *data);
 	void TexSubImage(int x, int y, int w, int h, const void *data);
-	void CopyScreen(int w, int h);			// from the lower left corner of the screen
+	void CopyScreen(int w, int h);
 
-	// Occlusion queries
 	unsigned int GenQuery();
 	void BeginQuery(unsigned int query);
 	void EndQuery(unsigned int query);
 	bool QueryReady(unsigned int query);
 	unsigned int GetQuery(unsigned int query);
 
-	void Flush();							// sends everything to the card
+	void Flush();
 	void ReadPixels(int x, int y, int w, int h, unsigned char *rgb);
 
-	// Matrices
 	void MatrixMode(int mode);
 	void LoadIdentity();
 	void PushMatrix();
@@ -166,7 +158,6 @@ public:
 	const FMatrix &TextureMatrix(int unit) const { return mStacks[2 + unit].Last(); }
 
 private:
-	// Only used with Vulkan
 	TArray<FMatrix> mStacks[2 + NUM_TEXTUREMATRICES];
 	int mMatrixMode, mActiveTexture;
 

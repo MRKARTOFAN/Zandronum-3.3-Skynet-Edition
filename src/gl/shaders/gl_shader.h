@@ -53,7 +53,6 @@ class FShader
 
 	FStateVec3 currentcamerapos;
 
-	// With Vulkan there's only this.
 	enum { VK_NOTCOMPILED = -2 };
 	FString mName, mFragProg, mProcProg, mDefines;
 	int mVkShader;

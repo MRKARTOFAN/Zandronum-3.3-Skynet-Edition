@@ -292,7 +292,6 @@ class FRenderBatch
 		static_cast<FBatchAttributes &>(vertex) = mCurrent;
 	}
 
-	// Whether everything goes straight to OpenGL
 	bool IsDirect() const { return !mActive && !gl.vulkan; }
 
 	void ApplyBlendState();
@@ -381,7 +380,7 @@ public:
 	// Vertex attributes
 	void Color(float r, float g, float b, float a = 1.f);
 	void LightLevel(float light);
-	void FogParams(float factor, float dist, float density);	// only does something while batching or with Vulkan
+	void FogParams(float factor, float dist, float density);
 	void GlowDistance(float top, float bottom);
 
 	// For translucent sprites with premultiplied alpha (see GLSprite::Draw)

@@ -14,7 +14,7 @@
 #include "gl/renderer/gl_pipelinestate.h"
 #include "gl/vulkan/vk_renderer.h"
 
-// Same as in gl_system.h: Windows has a different DWORD.
+// [Karto] Same as in gl_system.h: Windows has a different DWORD.
 #define DWORD WINDOWS_DWORD
 #include <zvulkan/vulkanbuilders.h>
 #include <zvulkan/vulkancompatibledevice.h>
@@ -22,15 +22,19 @@
 #include <zvulkan/vulkansurface.h>
 #undef DWORD
 
+#include <atomic>
+#include <condition_variable>
 #include <deque>
+#include <mutex>
 #include <stdexcept>
+#include <thread>
 #include <unordered_map>
 
 FVulkanRenderer *vk;
 
 void VulkanPrintLog(const char *typestr, const std::string &msg)
 {
-	// The fixed shaders don't read everything the vertex shader writes.
+	// [Karto] The fixed shaders don't read everything the vertex shader writes.
 	if (msg.find("no corresponding Input") != std::string::npos) return;
 	Printf("Vulkan %s: %s\n", typestr, msg.c_str());
 }
@@ -43,20 +47,17 @@ void VulkanError(const char *text)
 static void Check(VkResult result, const char *what)
 {
 	if (result >= VK_SUCCESS) return;
-	// While it's starting there's still OpenGL.
+	// [Karto] While it's starting there's still OpenGL.
 	if (vk == NULL) CheckVulkanError(result, what);
 	I_FatalError("Vulkan: %s failed (%s)", what, VkResultToString(result).c_str());
 }
 
 //==========================================================================
-//
-//
-//
 //==========================================================================
 
 enum
 {
-	FRAMES_IN_FLIGHT = 2,
+	FRAMES_IN_FLIGHT = 3,	// [Karto] as many as OpenGL drivers normally allow
 	UNIFORM_CHUNK = 1024*1024,
 	LIGHT_CHUNK = 4*1024*1024,
 	STAGING_CHUNK = 8*1024*1024,
@@ -100,7 +101,7 @@ struct FVkTexture
 	int wraps, wrapt, minfilter, magfilter, anisotropy;
 	uint64_t used;
 	TArray<FVkTextureSet> sets;
-	int lastset;		// the one for the current settings, or -1
+	int lastset;
 };
 
 struct FVkBuffer
@@ -114,7 +115,6 @@ struct FVkBuffer
 	bool free;
 };
 
-// Memory that's used from start to end by whoever needs some for a frame
 struct FVkChunk
 {
 	VkBuffer buffer;
@@ -141,6 +141,19 @@ struct FVkSubmit
 	VkFence fence;
 };
 
+struct FVkJob
+{
+	FVkSubmit submit;
+	bool upload, present, finish;
+};
+
+struct FVkPresentSlot
+{
+	VkCommandBuffer commands;
+	VkFence fence;
+	std::unique_ptr<VulkanSemaphore> acquired;
+};
+
 struct FVkRetired
 {
 	uint64_t serial;
@@ -157,9 +170,6 @@ struct FVkShader
 };
 
 //==========================================================================
-//
-//
-//
 //==========================================================================
 
 struct FVkImpl
@@ -176,7 +186,6 @@ struct FVkImpl
 	VkFormat depthformat;
 	VkDeviceSize uniformalign;
 
-	// Command buffers
 	VkCommandPool pool;
 	uint64_t serial, done;
 	FVkSubmit current;
@@ -186,14 +195,12 @@ struct FVkImpl
 	std::deque<uint64_t> frames;
 	std::deque<FVkRetired> retired;
 
-	// The picture
 	VkImage colorimage, depthimage;
 	VmaAllocation colormemory, depthmemory;
 	VkImageView colorview, depthview;
 	VkRenderPass passload, passclear;
 	VkFramebuffer framebuffer;
 
-	// Presenting
 	VkRenderPass presentpass;
 	VkFormat presentformat;
 	VkPipelineLayout presentlayout;
@@ -201,10 +208,21 @@ struct FVkImpl
 	FVkDescriptorSet presentset;
 	std::vector<VkFramebuffer> presentbuffers;
 	std::vector<std::unique_ptr<VulkanSemaphore>> presentsemaphores;
-	std::unique_ptr<VulkanSemaphore> acquiresemaphores[FRAMES_IN_FLIGHT + 1];
+	VkCommandPool presentpool;
+	FVkPresentSlot presentslots[FRAMES_IN_FLIGHT + 1];
 	unsigned int framecount;
 
-	// Descriptors
+	// [Karto] Windows takes a while to accept a picture, so all this happens on its own thread. Only that one uses the queue
+	// and, after its creation, the swapchain.
+	std::thread worker;
+	std::mutex mutex;
+	std::condition_variable wake, ready;
+	std::deque<FVkJob> jobs;
+	uint64_t submitted;
+	bool quit;
+	std::atomic<bool> presentlost;
+	std::string error;
+
 	VkDescriptorSetLayout uniformlayout, lightlayout, texturelayout;
 	VkPipelineLayout layout;
 	std::vector<VkDescriptorPool> setpools;
@@ -222,7 +240,6 @@ struct FVkImpl
 	std::vector<VkQueryPool> querypools;
 	TArray<uint64_t> queryserial;
 
-	// Shaders and pipelines
 	std::vector<FVkShader> shaders;
 	VkShaderModule vertexshader, vertexshaderclip;
 	VkPipelineCache pipelinecache;
@@ -230,7 +247,6 @@ struct FVkImpl
 	int shader;
 	int blendsrc, blenddst, blendeq, alphafunc;
 
-	// What the command buffer has set
 	uint64_t lastkey;
 	VkPipeline lastpipeline;
 	VkBuffer lastvertices, lastindices;
@@ -259,7 +275,13 @@ struct FVkImpl
 	std::string ReadShader(const char *name);
 
 	void BeginCommands();
-	void Submit(VkSemaphore wait, VkSemaphore signal);
+	void Submit(bool present = false, bool finish = false);
+	void RunJobs();
+	void RunJob(const FVkJob &job);
+	void PresentPicture();
+	void WaitIdle();
+	uint64_t LastSent();
+	void CheckError();
 	void UpdateDone();
 	void WaitFor(uint64_t number);
 	void FreeRetired();
@@ -280,10 +302,6 @@ struct FVkImpl
 };
 
 //==========================================================================
-//
-// Setup
-//
-//==========================================================================
 
 FVulkanRenderer::FVulkanRenderer(FVkImpl *impl) : d(impl)
 {
@@ -301,7 +319,7 @@ bool FVulkanRenderer::Create(void *window, int width, int height, bool debug)
 {
 	static_assert(sizeof(FVkParams) == 144, "must match uniforms.inc");
 	Destroy();
-	FVkImpl *impl = new FVkImpl();	// all 0, so that Shutdown can always be used
+	FVkImpl *impl = new FVkImpl();	// [Karto] all 0, so that Shutdown can always be used
 	try
 	{
 		impl->Init(window, width, height, debug);
@@ -309,7 +327,7 @@ bool FVulkanRenderer::Create(void *window, int width, int height, bool debug)
 	catch (const std::exception &err)
 	{
 		Printf("Vulkan can't be used: %s\n", err.what());
-		if (impl->dev != VK_NULL_HANDLE) impl->Shutdown();	// OpenGL needs the window now
+		if (impl->dev != VK_NULL_HANDLE) impl->Shutdown();	// [Karto] OpenGL needs the window now
 		delete impl;
 		return false;
 	}
@@ -410,15 +428,39 @@ void FVkImpl::Init(void *window, int w, int h, bool debug)
 	VkPipelineCacheCreateInfo cacheinfo = { VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO };
 	Check(vkCreatePipelineCache(dev, &cacheinfo, NULL, &pipelinecache), "vkCreatePipelineCache");
 
-	for (int i = 0; i <= FRAMES_IN_FLIGHT; i++) acquiresemaphores[i].reset(new VulkanSemaphore(device.get()));
+	Check(vkCreateCommandPool(dev, &poolinfo, NULL, &presentpool), "vkCreateCommandPool");
+	for (int i = 0; i <= FRAMES_IN_FLIGHT; i++)
+	{
+		FVkPresentSlot &slot = presentslots[i];
+		VkCommandBufferAllocateInfo info = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
+		info.commandPool = presentpool;
+		info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+		info.commandBufferCount = 1;
+		Check(vkAllocateCommandBuffers(dev, &info, &slot.commands), "vkAllocateCommandBuffers");
+		VkFenceCreateInfo fenceinfo = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+		fenceinfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+		Check(vkCreateFence(dev, &fenceinfo, NULL, &slot.fence), "vkCreateFence");
+		slot.acquired.reset(new VulkanSemaphore(device.get()));
+	}
 
-	// There must always be something in the descriptor sets.
+	// [Karto] There must always be something in the descriptor sets.
 	Allocate(uniforms, 16, uniformalign);
 	Allocate(lights, 16, 16);
+
+	worker = std::thread([this] { RunJobs(); });
 }
 
 void FVkImpl::Shutdown()
 {
+	if (worker.joinable())
+	{
+		{
+			std::lock_guard<std::mutex> lock(mutex);
+			quit = true;
+		}
+		wake.notify_one();
+		worker.join();
+	}
 	vkDeviceWaitIdle(dev);
 	if (current.serial != 0)
 	{
@@ -460,7 +502,12 @@ void FVkImpl::Shutdown()
 	for (size_t i = 0; i < setpools.size(); i++) vkDestroyDescriptorPool(dev, setpools[i], NULL);
 	for (size_t i = 0; i < presentbuffers.size(); i++) vkDestroyFramebuffer(dev, presentbuffers[i], NULL);
 	presentsemaphores.clear();
-	for (int i = 0; i <= FRAMES_IN_FLIGHT; i++) acquiresemaphores[i].reset();
+	for (int i = 0; i <= FRAMES_IN_FLIGHT; i++)
+	{
+		vkDestroyFence(dev, presentslots[i].fence, NULL);
+		presentslots[i].acquired.reset();
+	}
+	vkDestroyCommandPool(dev, presentpool, NULL);
 	if (presentpipeline != VK_NULL_HANDLE) vkDestroyPipeline(dev, presentpipeline, NULL);
 	if (presentpass != VK_NULL_HANDLE) vkDestroyRenderPass(dev, presentpass, NULL);
 	vkDestroyPipelineLayout(dev, presentlayout, NULL);
@@ -555,7 +602,6 @@ void FVkImpl::CreateTargets()
 	subpass.colorAttachmentCount = 1;
 	subpass.pColorAttachments = &color;
 	subpass.pDepthStencilAttachment = &depth;
-	// One pass comes after the other.
 	const VkPipelineStageFlags stages = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
 	VkSubpassDependency dependency = {};
 	dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
@@ -675,10 +721,6 @@ FVkDescriptorSet FVkImpl::AllocateSet(VkDescriptorSetLayout setlayout)
 }
 
 //==========================================================================
-//
-// Shader sources
-//
-//==========================================================================
 
 std::string FVkImpl::ReadShader(const char *name)
 {
@@ -707,12 +749,9 @@ static bool IsIdent(char c)
 }
 
 //==========================================================================
-//
-// Turns a fragment shader for OpenGL into one for Vulkan: the inputs need
-// numbers, the uniforms are in a buffer that's declared in uniforms.inc and
-// some names have changed.
-//
-//==========================================================================
+
+// [Karto] Mods only have shaders for OpenGL. Vulkan needs numbers for the inputs, the
+// uniforms in a buffer and some other names.
 
 static std::string TranslateShader(const char *in)
 {
@@ -759,7 +798,6 @@ static std::string TranslateShader(const char *in)
 			continue;
 		}
 
-		// type name, name[size];
 		std::vector<std::string> words, sizes;
 		for (; *in != 0 && *in != ';'; )
 		{
@@ -790,7 +828,7 @@ static std::string TranslateShader(const char *in)
 				known = true;
 				out += "layout(location = " + std::to_string(inputs[j].location) + ") in " + words[0] + " " + words[i] + ";";
 			}
-			// OpenGL sets a uniform to 0 if nobody else sets it.
+			// [Karto] OpenGL sets a uniform to 0 if nobody else sets it.
 			if (known) continue;
 			if (sizes[i].empty()) out += "const " + words[0] + " " + words[i] + " = " + words[0] + "(0);";
 			else out += words[0] + " " + words[i] + sizes[i] + ";";
@@ -820,10 +858,6 @@ void FVulkanRenderer::SetShader(int index)
 	d->shader = index;
 }
 
-//==========================================================================
-//
-// Command buffers
-//
 //==========================================================================
 
 void FVkImpl::BeginCommands()
@@ -869,31 +903,92 @@ void FVkImpl::ForgetState()
 	lastoffset[0] = lastoffset[1] = -12345.f;
 }
 
-void FVkImpl::Submit(VkSemaphore wait, VkSemaphore signal)
+void FVkImpl::Submit(bool present, bool finish)
 {
+	if (present) BeginCommands();
 	if (current.serial == 0) return;
 	EndPass();
 	Check(vkEndCommandBuffer(current.upload), "vkEndCommandBuffer");
 	Check(vkEndCommandBuffer(current.commands), "vkEndCommandBuffer");
-	const VkCommandBuffer cmds[] = { current.upload, current.commands };
-	const VkPipelineStageFlags stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-	VkSubmitInfo info = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
-	info.commandBufferCount = uploadused ? 2 : 1;
-	info.pCommandBuffers = uploadused ? cmds : cmds + 1;
-	info.waitSemaphoreCount = wait != VK_NULL_HANDLE;
-	info.pWaitSemaphores = &wait;
-	info.pWaitDstStageMask = &stage;
-	info.signalSemaphoreCount = signal != VK_NULL_HANDLE;
-	info.pSignalSemaphores = &signal;
-	Check(vkQueueSubmit(device->GraphicsQueue, 1, &info, current.fence), "vkQueueSubmit");
+	const FVkJob job = { current, uploadused, present, finish };
 	inflight.push_back(current);
 	current.serial = 0;
 	serial++;
+	{
+		std::lock_guard<std::mutex> lock(mutex);
+		CheckError();
+		jobs.push_back(job);
+	}
+	wake.notify_one();
+}
+
+//==========================================================================
+
+void FVkImpl::RunJobs()
+{
+	std::unique_lock<std::mutex> lock(mutex);
+	for (;;)
+	{
+		wake.wait(lock, [this] { return quit || !jobs.empty(); });
+		if (jobs.empty()) return;
+		const FVkJob job = jobs.front();
+		const bool failed = !error.empty();
+		lock.unlock();
+		std::string text;
+		try
+		{
+			if (!failed) RunJob(job);
+		}
+		catch (const std::exception &err)
+		{
+			text = err.what();
+		}
+		lock.lock();
+		if (!text.empty()) error = text;
+		jobs.pop_front();
+		ready.notify_all();
+	}
+}
+
+void FVkImpl::RunJob(const FVkJob &job)
+{
+	const VkCommandBuffer cmds[] = { job.submit.upload, job.submit.commands };
+	VkSubmitInfo info = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
+	info.commandBufferCount = job.upload ? 2 : 1;
+	info.pCommandBuffers = job.upload ? cmds : cmds + 1;
+	CheckVulkanError(vkQueueSubmit(device->GraphicsQueue, 1, &info, job.submit.fence), "vkQueueSubmit");
+	{
+		std::lock_guard<std::mutex> lock(mutex);
+		submitted = job.submit.serial;
+	}
+	ready.notify_all();
+	if (!job.present) return;
+	if (job.finish) CheckVulkanError(vkWaitForFences(dev, 1, &job.submit.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+	PresentPicture();
+}
+
+void FVkImpl::WaitIdle()
+{
+	std::unique_lock<std::mutex> lock(mutex);
+	ready.wait(lock, [this] { return jobs.empty(); });
+	CheckError();
+}
+
+void FVkImpl::CheckError()
+{
+	if (!error.empty()) I_FatalError("Vulkan: %s", error.c_str());
+}
+
+uint64_t FVkImpl::LastSent()
+{
+	std::lock_guard<std::mutex> lock(mutex);
+	return submitted;
 }
 
 void FVkImpl::UpdateDone()
 {
-	while (!inflight.empty())
+	const uint64_t sent = LastSent();
+	while (!inflight.empty() && inflight.front().serial <= sent)
 	{
 		const VkResult result = vkGetFenceStatus(dev, inflight.front().fence);
 		if (result == VK_NOT_READY) break;
@@ -911,6 +1006,11 @@ void FVkImpl::WaitFor(uint64_t number)
 	for (size_t i = inflight.size(); i-- > 0; )
 	{
 		if (inflight[i].serial > number) continue;
+		{
+			std::unique_lock<std::mutex> lock(mutex);
+			ready.wait(lock, [&] { return submitted >= inflight[i].serial || !error.empty(); });
+			CheckError();
+		}
 		Check(vkWaitForFences(dev, 1, &inflight[i].fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
 		break;
 	}
@@ -932,7 +1032,7 @@ void FVkImpl::FreeRetired()
 
 void FVulkanRenderer::Submit()
 {
-	if (d->commandsused) d->Submit(VK_NULL_HANDLE, VK_NULL_HANDLE);
+	if (d->commandsused) d->Submit();
 }
 
 VkDeviceSize FVkImpl::Allocate(FVkRing &ring, VkDeviceSize size, VkDeviceSize align)
@@ -996,16 +1096,12 @@ void FVkImpl::Barrier(VkCommandBuffer cmd, VkImage image, VkImageLayout from, Vk
 }
 
 //==========================================================================
-//
-// Textures
-//
-//==========================================================================
 
 static const VkPipelineStageFlags TEXTURE_STAGE = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
 
 unsigned int FVulkanRenderer::GenTexture()
 {
-	if (d->textures.Size() == 0) d->textures.Push(NULL);	// 0 is no texture
+	if (d->textures.Size() == 0) d->textures.Push(NULL);	// [Karto] 0 is no texture
 	FVkTexture *tex = new FVkTexture;
 	tex->image = VK_NULL_HANDLE;
 	tex->allocation = NULL;
@@ -1116,7 +1212,7 @@ void FVulkanRenderer::TexSubImage(int unit, int x, int y, int w, int h, const vo
 {
 	FVkTexture *tex = d->textures[d->bound[unit]];
 	d->BeginCommands();
-	// Something that was already drawn with it needs the old contents.
+	// [Karto] Something that was already drawn with it needs the old contents.
 	const bool inorder = tex->used == d->serial;
 	if (inorder) d->EndPass();
 	else d->uploadused = true;
@@ -1198,7 +1294,7 @@ VkSampler FVkImpl::GetSampler(unsigned int key)
 	info.magFilter = (key & 4) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
 	info.minFilter = (key & 8) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
 	info.mipmapMode = (key & 32) ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
-	// With a maximum of 0 it would never use minFilter.
+	// [Karto] With a maximum of 0 it would never use minFilter.
 	info.maxLod = (key & 16) ? VK_LOD_CLAMP_NONE : 0.25f;
 	info.anisotropyEnable = anisotropy > 1;
 	info.maxAnisotropy = MIN<float>(float(anisotropy), device->PhysicalDevice.Properties.Properties.limits.maxSamplerAnisotropy);
@@ -1248,10 +1344,6 @@ void FVkImpl::BindTextureSet(int unit)
 }
 
 //==========================================================================
-//
-// Buffers
-//
-//==========================================================================
 
 static const VkBufferUsageFlags BufferUsage[FVulkanRenderer::NUM_BUFFERKINDS] = { VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, VK_BUFFER_USAGE_INDEX_BUFFER_BIT };
 
@@ -1263,7 +1355,7 @@ static unsigned int AddBuffer(TArray<FVkBuffer> &buffers, const FVkBuffer &buf)
 		buffers[i] = buf;
 		return i;
 	}
-	if (buffers.Size() == 0)	// 0 is no buffer
+	if (buffers.Size() == 0)	// [Karto] 0 is no buffer
 	{
 		FVkBuffer none = {};
 		buffers.Push(none);
@@ -1358,10 +1450,6 @@ float *FVulkanRenderer::NewLights(unsigned int count)
 }
 
 //==========================================================================
-//
-// Pipelines. All of the state that's part of one is packed into 64 bits.
-//
-//==========================================================================
 
 static int PackBlend(int factor)
 {
@@ -1405,30 +1493,30 @@ static int PackStencilOp(int op)
 	}
 }
 
-// OpenGL's comparison functions have the same order as Vulkan's.
+// [Karto] OpenGL's comparison functions have the same order as Vulkan's.
 static_assert(GL_ALWAYS - GL_NEVER == VK_COMPARE_OP_ALWAYS && GL_LEQUAL - GL_NEVER == VK_COMPARE_OP_LESS_OR_EQUAL, "comparison functions");
 
 enum
 {
-	KEY_SHADER = 0,			// 16
-	KEY_TOPOLOGY = 16,		// 2
-	KEY_BLENDSRC = 18,		// 4
-	KEY_BLENDDST = 22,		// 4
-	KEY_BLENDOP = 26,		// 3
-	KEY_ALPHATEST = 29,		// 2
-	KEY_DEPTHTEST = 31,		// 1
-	KEY_DEPTHWRITE = 32,	// 1
-	KEY_DEPTHFUNC = 33,		// 3
-	KEY_STENCILTEST = 36,	// 1
-	KEY_STENCILFUNC = 37,	// 3
-	KEY_STENCILFAIL = 40,	// 3
-	KEY_STENCILZFAIL = 43,	// 3
-	KEY_STENCILPASS = 46,	// 3
-	KEY_CULL = 49,			// 2
-	KEY_OFFSET = 51,		// 1
-	KEY_DEPTHCLAMP = 52,	// 1
-	KEY_COLORMASK = 53,		// 1
-	KEY_CLIPPLANES = 54,	// 1
+	KEY_SHADER = 0,
+	KEY_TOPOLOGY = 16,
+	KEY_BLENDSRC = 18,
+	KEY_BLENDDST = 22,
+	KEY_BLENDOP = 26,
+	KEY_ALPHATEST = 29,
+	KEY_DEPTHTEST = 31,
+	KEY_DEPTHWRITE = 32,
+	KEY_DEPTHFUNC = 33,
+	KEY_STENCILTEST = 36,
+	KEY_STENCILFUNC = 37,
+	KEY_STENCILFAIL = 40,
+	KEY_STENCILZFAIL = 43,
+	KEY_STENCILPASS = 46,
+	KEY_CULL = 49,
+	KEY_OFFSET = 51,
+	KEY_DEPTHCLAMP = 52,
+	KEY_COLORMASK = 53,
+	KEY_CLIPPLANES = 54,
 };
 
 uint64_t FVkImpl::PipelineKey(int primtype) const
@@ -1476,7 +1564,6 @@ VkPipeline FVkImpl::CreatePipeline(uint64_t key)
 	stages[1].pSpecializationInfo = &constants;
 	stages[0].pName = stages[1].pName = "main";
 
-	// FBatchVertex
 	const VkVertexInputBindingDescription binding = { 0, 64, VK_VERTEX_INPUT_RATE_VERTEX };
 	const VkVertexInputAttributeDescription attributes[] =
 	{
@@ -1504,7 +1591,7 @@ VkPipeline FVkImpl::CreatePipeline(uint64_t key)
 	raster.depthClampEnable = FIELD(KEY_DEPTHCLAMP, 1);
 	raster.polygonMode = VK_POLYGON_MODE_FILL;
 	raster.cullMode = FIELD(KEY_CULL, 2) ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE;
-	// The other way round than in OpenGL, because Vulkan thinks that the first line is the highest one.
+	// [Karto] The other way round than in OpenGL, because Vulkan thinks that the first line is the highest one.
 	raster.frontFace = FIELD(KEY_CULL, 2) == 2 ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE;
 	raster.depthBiasEnable = FIELD(KEY_OFFSET, 1);
 	raster.lineWidth = 1.f;
@@ -1558,10 +1645,6 @@ VkPipeline FVkImpl::CreatePipeline(uint64_t key)
 #undef FIELD
 }
 
-//==========================================================================
-//
-// Drawing
-//
 //==========================================================================
 
 void FVkImpl::BeginPass(bool clear)
@@ -1688,7 +1771,7 @@ void FVkImpl::PrepareDraw(int primtype)
 		vkCmdSetDepthBias(cmd, lastoffset[1], 0.f, lastoffset[0]);
 	}
 
-	// Uniforms. Both parts must be in the same chunk.
+	// [Karto] Both parts must be in the same chunk.
 	const FVkParams &params = vk->mParams;
 	bool newmatrices = matrixchunk == NULL || lastmatrix != gl_State.mMatrixChange;
 	bool newparams = paramchunk == NULL || memcmp(&params, &lastparams, sizeof(params)) != 0;
@@ -1759,14 +1842,10 @@ void FVulkanRenderer::Draw(int primtype, unsigned int vertexbuffer, unsigned int
 }
 
 //==========================================================================
-//
-// Occlusion queries
-//
-//==========================================================================
 
 unsigned int FVulkanRenderer::GenQuery()
 {
-	if (d->queryserial.Size() == 0) d->queryserial.Push(0);	// 0 is no query
+	if (d->queryserial.Size() == 0) d->queryserial.Push(0);	// [Karto] 0 is no query
 	const unsigned int id = d->queryserial.Push(0);
 	if (id / QUERIES_PER_POOL >= d->querypools.size())
 	{
@@ -1803,17 +1882,13 @@ bool FVulkanRenderer::QueryReady(unsigned int id)
 
 unsigned int FVulkanRenderer::GetQuery(unsigned int id)
 {
-	if (d->queryserial[id] == d->serial) d->Submit(VK_NULL_HANDLE, VK_NULL_HANDLE);
+	if (d->queryserial[id] == d->serial) d->Submit();
 	if (d->queryserial[id] > d->done) d->WaitFor(d->queryserial[id]);
 	uint32_t result = 1;
 	vkGetQueryPoolResults(d->dev, d->querypools[id / QUERIES_PER_POOL], id % QUERIES_PER_POOL, 1, sizeof(result), &result, sizeof(result), VK_QUERY_RESULT_WAIT_BIT);
 	return result;
 }
 
-//==========================================================================
-//
-// Reading the picture
-//
 //==========================================================================
 
 void FVulkanRenderer::ReadPixels(int x, int y, int w, int h, unsigned char *rgb)
@@ -1842,7 +1917,7 @@ void FVulkanRenderer::ReadPixels(int x, int y, int w, int h, unsigned char *rgb)
 	VkMemoryBarrier barrier = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT };
 	vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &barrier, 0, NULL, 0, NULL);
 	const uint64_t number = d->serial;
-	d->Submit(VK_NULL_HANDLE, VK_NULL_HANDLE);
+	d->Submit();
 	d->WaitFor(number);
 	const unsigned char *src = (const unsigned char *)map;
 	for (int i = w * h; i > 0; i--, src += 4, rgb += 3)
@@ -1854,10 +1929,6 @@ void FVulkanRenderer::ReadPixels(int x, int y, int w, int h, unsigned char *rgb)
 	vmaDestroyBuffer(d->allocator, buffer, allocation);
 }
 
-//==========================================================================
-//
-// Showing the picture
-//
 //==========================================================================
 
 void FVkImpl::CreatePresent()
@@ -1875,20 +1946,25 @@ void FVkImpl::CreatePresent()
 
 void FVkImpl::UpdateSwapchain()
 {
-	swapchaindirty = false;
+	WaitIdle();
+	swapchaindirty = presentlost = false;
 	vkDeviceWaitIdle(dev);
 	for (size_t i = 0; i < presentbuffers.size(); i++) vkDestroyFramebuffer(dev, presentbuffers[i], NULL);
 	presentbuffers.clear();
 	presentsemaphores.clear();
 	try
 	{
-		swapchain->Create(width, height, FRAMES_IN_FLIGHT + 1, vsync, false, false);
+		swapchain->Create(width, height, 3, vsync, false, false);
 	}
 	catch (const std::exception &err)
 	{
 		I_FatalError("Vulkan: %s", err.what());
 	}
-	if (swapchain->Lost() || swapchain->ImageCount() == 0) return;	// the window is minimized
+	if (swapchain->Lost() || swapchain->ImageCount() == 0)
+	{
+		swapchaindirty = true;	// [Karto] the window is minimized
+		return;
+	}
 
 	if (swapchain->Format().format != presentformat)
 	{
@@ -1992,52 +2068,63 @@ void FVulkanRenderer::SetVSync(bool on)
 	d->swapchaindirty = true;
 }
 
-void FVulkanRenderer::Present(bool finish)
+void FVkImpl::PresentPicture()
 {
-	if (d->swapchaindirty || d->swapchain->Lost()) d->UpdateSwapchain();
-	VulkanSemaphore *acquired = d->acquiresemaphores[d->framecount % (FRAMES_IN_FLIGHT + 1)].get();
-	const int image = d->swapchain->Lost() ? -1 : d->swapchain->AcquireImage(acquired);
-	const uint64_t number = d->serial;
+	FVkPresentSlot &slot = presentslots[framecount % (FRAMES_IN_FLIGHT + 1)];
+	CheckVulkanError(vkWaitForFences(dev, 1, &slot.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+	const int image = swapchain->AcquireImage(slot.acquired.get());
 	if (image < 0)
 	{
-		Submit();
+		presentlost = swapchain->Lost();
+		return;
 	}
-	else
-	{
-		d->framecount++;
-		d->BeginCommands();
-		d->EndPass();
-		const VkCommandBuffer cmd = d->current.commands;
-		const VkPipelineStageFlags drawstage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-		const VkAccessFlags drawaccess = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT;
-		d->Barrier(cmd, d->colorimage, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, drawaccess, VK_ACCESS_SHADER_READ_BIT, drawstage, TEXTURE_STAGE);
-		VkRenderPassBeginInfo info = { VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
-		info.renderPass = d->presentpass;
-		info.framebuffer = d->presentbuffers[image];
-		info.renderArea.extent.width = d->swapchain->Width();
-		info.renderArea.extent.height = d->swapchain->Height();
-		vkCmdBeginRenderPass(cmd, &info, VK_SUBPASS_CONTENTS_INLINE);
-		const VkViewport viewport = { 0.f, 0.f, float(info.renderArea.extent.width), float(info.renderArea.extent.height), 0.f, 1.f };
-		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, d->presentpipeline);
-		vkCmdSetViewport(cmd, 0, 1, &viewport);
-		vkCmdSetScissor(cmd, 0, 1, &info.renderArea);
-		vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, d->presentlayout, 0, 1, &d->presentset.set, 0, NULL);
-		const int height = d->swapchain->Height();
-		vkCmdPushConstants(cmd, d->presentlayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(height), &height);
-		vkCmdDraw(cmd, 3, 1, 0, 0);
-		vkCmdEndRenderPass(cmd);
-		d->Barrier(cmd, d->colorimage, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_ACCESS_SHADER_READ_BIT, drawaccess, TEXTURE_STAGE, drawstage);
-		d->Submit(acquired->semaphore, d->presentsemaphores[image]->semaphore);
-		if (finish) d->WaitFor(number);
-		try
-		{
-			d->swapchain->QueuePresent(image, d->presentsemaphores[image].get());
-		}
-		catch (const std::exception &err)
-		{
-			I_FatalError("Vulkan: %s", err.what());
-		}
-	}
+	framecount++;
+	CheckVulkanError(vkResetFences(dev, 1, &slot.fence), "vkResetFences");
+
+	const VkCommandBuffer cmd = slot.commands;
+	VkCommandBufferBeginInfo begin = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+	begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+	CheckVulkanError(vkBeginCommandBuffer(cmd, &begin), "vkBeginCommandBuffer");
+	const VkPipelineStageFlags drawstage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+	const VkAccessFlags drawaccess = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT;
+	Barrier(cmd, colorimage, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, drawaccess, VK_ACCESS_SHADER_READ_BIT, drawstage, TEXTURE_STAGE);
+	VkRenderPassBeginInfo info = { VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
+	info.renderPass = presentpass;
+	info.framebuffer = presentbuffers[image];
+	info.renderArea.extent.width = swapchain->Width();
+	info.renderArea.extent.height = swapchain->Height();
+	vkCmdBeginRenderPass(cmd, &info, VK_SUBPASS_CONTENTS_INLINE);
+	const VkViewport viewport = { 0.f, 0.f, float(info.renderArea.extent.width), float(info.renderArea.extent.height), 0.f, 1.f };
+	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, presentpipeline);
+	vkCmdSetViewport(cmd, 0, 1, &viewport);
+	vkCmdSetScissor(cmd, 0, 1, &info.renderArea);
+	vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, presentlayout, 0, 1, &presentset.set, 0, NULL);
+	const int height = swapchain->Height();
+	vkCmdPushConstants(cmd, presentlayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(height), &height);
+	vkCmdDraw(cmd, 3, 1, 0, 0);
+	vkCmdEndRenderPass(cmd);
+	Barrier(cmd, colorimage, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_ACCESS_SHADER_READ_BIT, drawaccess, TEXTURE_STAGE, drawstage);
+	CheckVulkanError(vkEndCommandBuffer(cmd), "vkEndCommandBuffer");
+
+	VkSubmitInfo submit = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
+	submit.commandBufferCount = 1;
+	submit.pCommandBuffers = &cmd;
+	submit.waitSemaphoreCount = submit.signalSemaphoreCount = 1;
+	submit.pWaitSemaphores = &slot.acquired->semaphore;
+	submit.pWaitDstStageMask = &drawstage;
+	submit.pSignalSemaphores = &presentsemaphores[image]->semaphore;
+	CheckVulkanError(vkQueueSubmit(device->GraphicsQueue, 1, &submit, slot.fence), "vkQueueSubmit");
+	swapchain->QueuePresent(image, presentsemaphores[image].get());
+	presentlost = swapchain->Lost();
+}
+
+void FVulkanRenderer::Present(bool finish)
+{
+	if (d->swapchaindirty || d->presentlost) d->UpdateSwapchain();
+	const uint64_t number = d->serial;
+	d->Submit(!d->presentbuffers.empty(), finish);
+	// [Karto] With vsync, being further ahead would only add delay.
+	if (finish || d->vsync) d->WaitIdle();
 	d->frames.push_back(number);
 	while (d->frames.size() >= FRAMES_IN_FLIGHT)
 	{

@@ -31,7 +31,7 @@ CUSTOM_CVAR(Int, gl_vid_multisample, 0, CVAR_ARCHIVE | CVAR_GLOBALCONFIG | CVAR_
 
 CVAR(Bool, gl_debug, false, 0)
 
-// Only checked when the program starts
+// [Karto] Only checked when the program starts
 CVAR(Bool, vid_vulkan, false, CVAR_ARCHIVE | CVAR_GLOBALCONFIG | CVAR_NOINITCALL)
 
 // [BB]

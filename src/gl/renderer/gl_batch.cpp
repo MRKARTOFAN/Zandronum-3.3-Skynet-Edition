@@ -126,7 +126,7 @@ void FRenderBatch::CreateBuffers()
 		mMappedVertices[0].buffer = mVertexBuffer = vk->NewStreamBuffer(FVulkanRenderer::BUF_VERTEX, VERTEX_BUFFER_SIZE, 0, mMappedVertices[0].map);
 		mMappedIndices[0].buffer = mIndexBuffer = vk->NewStreamBuffer(FVulkanRenderer::BUF_INDEX, INDEX_BUFFER_SIZE, 0, mMappedIndices[0].map);
 		mVertexPos = mIndexPos = 0;
-		mAppliedBlend.SrcBlend = -1;	// nothing has been set yet
+		mAppliedBlend.SrcBlend = -1;
 		return;
 	}
 
@@ -524,7 +524,6 @@ void FRenderBatch::DoFlushStream()
 	batch_drawcalls++;
 }
 
-// Draws indices that are already in the buffer at mIndexPos.
 void FRenderBatch::DrawIndices(int type, int count)
 {
 	const void *offset = (const char *)NULL + mIndexPos;
@@ -1202,7 +1201,7 @@ void FRenderBatch::EndCachedGroup()
 	}
 }
 
-// Draws a primitive at once. Only for Vulkan, which has no glBegin.
+// [Karto] Vulkan has no glBegin.
 void FRenderBatch::DrawPrimitive()
 {
 	const unsigned int count = mVertexCount;

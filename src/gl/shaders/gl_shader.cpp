@@ -90,7 +90,7 @@ static FString ReadShader(const char *lumpname)
 	return data.GetString().GetChars();
 }
 
-// If a mod replaces main.fp with one for an older engine it can't be used with Vulkan, so this takes the original one.
+// [Karto] If a mod replaces main.fp with one for an older engine it can't be used with Vulkan, so this takes the original one.
 static FString ReadMainShader(const char *lumpname)
 {
 	if (gl_shaderlightbuffer && gl_shaderpremultiply) return ReadShader(lumpname);
@@ -108,7 +108,7 @@ bool FShader::Load(const char * name, const char * vert_prog_lump, const char * 
 {
 	if (gl.vulkan)
 	{
-		// There are hundreds of them and few get used, so they are compiled when they are.
+		// [Karto] There are hundreds of them and few get used, so they are compiled when they are.
 		mName = name;
 		mFragProg = frag_prog_lump;
 		mProcProg = proc_prog_lump;

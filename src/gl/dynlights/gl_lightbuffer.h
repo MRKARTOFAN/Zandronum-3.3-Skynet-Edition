@@ -28,7 +28,7 @@ class FLightBuffer
 	unsigned int mRejected;			// texels that didn't fit in this view
 	bool mOverflow;
 	TArray<float> mData;
-	float *mMap;					// where they go with Vulkan
+	float *mMap;
 
 	void DoUpload();
 

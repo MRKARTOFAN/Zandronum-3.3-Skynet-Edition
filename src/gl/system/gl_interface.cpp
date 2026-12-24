@@ -361,7 +361,6 @@ void gl_LoadExtensions()
 
 //==========================================================================
 //
-// What the renderer can use with Vulkan. The device was already created with the window.
 //
 //==========================================================================
 

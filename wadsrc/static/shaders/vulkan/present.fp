@@ -7,7 +7,7 @@ layout(location = 0) out vec4 FragColor;
 
 void main()
 {
-	// The picture is stored like OpenGL does it, with the lowest line first.
+	// [Karto] The picture is stored like OpenGL does it, with the lowest line first.
 	ivec2 size = textureSize(tex, 0);
 	ivec2 pos = ivec2(gl_FragCoord.xy);
 	pos.y = windowheight - 1 - pos.y;

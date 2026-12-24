@@ -1,4 +1,4 @@
-// Comes before the fragment shaders that are written for OpenGL (see vk_shader.cpp).
+// [Karto] Comes before the fragment shaders that are written for OpenGL (see vk_shader.cpp).
 
 layout(constant_id = 0) const int vk_AlphaTest = 0;
 

@@ -458,7 +458,7 @@ static void SetTexCoords(float u1, float v1, float u2, float v2)
 {
 	if (gl.vulkan)
 	{
-		// The shader for this takes the second ones from here.
+		// [Karto] The shader for this takes the second ones from here.
 		gl_Batch.TexCoord(u1, v1);
 		gl_Batch.FogParams(u2, v2, 0);
 		return;

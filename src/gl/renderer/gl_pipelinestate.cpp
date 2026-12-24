@@ -12,14 +12,10 @@
 FPipelineState gl_State;
 
 //==========================================================================
-//
-//
-//
 //==========================================================================
 
 FPipelineState::FPipelineState()
 {
-	// What OpenGL starts with
 	mBits = STB_MULTISAMPLE;
 	mDepthMask = mColorMask = true;
 	mDepthFunc = GL_LESS;
@@ -55,7 +51,7 @@ unsigned int FPipelineState::GetBit(int cap)
 	case GL_SCISSOR_TEST:			return STB_SCISSORTEST;
 	case GL_MULTISAMPLE:			return STB_MULTISAMPLE;
 	default:
-		// The portals ask for the plane before the first one.
+		// [Karto] The portals ask for the plane before the first one.
 		return cap >= GL_CLIP_PLANE0 && cap < GL_CLIP_PLANE0 + MAX_CLIPPLANES ? STB_CLIPPLANE0 << (cap - GL_CLIP_PLANE0) : 0;
 	}
 }
@@ -109,13 +105,13 @@ void FPipelineState::ClipPlane(int plane, const double *equation)
 		glClipPlane(GL_CLIP_PLANE0 + plane, equation);
 		return;
 	}
-	// The equation is for the current modelview matrix. A plane is a row, so it needs the inverse of it.
+	// [Karto] The equation is for the current modelview matrix. A plane is a row, so it needs the inverse of it.
 	const float *m = ModelView().m;
 	double inv[9];
 	const double det = double(m[0]) * (double(m[5]) * m[10] - double(m[9]) * m[6]) -
 		double(m[4]) * (double(m[1]) * m[10] - double(m[9]) * m[2]) + double(m[8]) * (double(m[1]) * m[6] - double(m[5]) * m[2]);
 	if (det == 0) return;
-	inv[0] = (double(m[5]) * m[10] - double(m[9]) * m[6]) / det;	// by rows
+	inv[0] = (double(m[5]) * m[10] - double(m[9]) * m[6]) / det;
 	inv[1] = (double(m[8]) * m[6] - double(m[4]) * m[10]) / det;
 	inv[2] = (double(m[4]) * m[9] - double(m[8]) * m[5]) / det;
 	inv[3] = (double(m[9]) * m[2] - double(m[1]) * m[10]) / det;
@@ -135,10 +131,6 @@ void FPipelineState::ClipPlane(int plane, const double *equation)
 	mMatrixChange++;
 }
 
-//==========================================================================
-//
-// Textures
-//
 //==========================================================================
 
 void FPipelineState::ActiveTexture(int unit)
@@ -202,10 +194,6 @@ void FPipelineState::CopyScreen(int w, int h)
 }
 
 //==========================================================================
-//
-// Occlusion queries
-//
-//==========================================================================
 
 unsigned int FPipelineState::GenQuery()
 {
@@ -244,9 +232,6 @@ unsigned int FPipelineState::GetQuery(unsigned int query)
 }
 
 //==========================================================================
-//
-//
-//
 //==========================================================================
 
 void FPipelineState::Flush()
@@ -267,10 +252,6 @@ void FPipelineState::ReadPixels(int x, int y, int w, int h, unsigned char *rgb)
 	glPixelStorei(GL_PACK_ALIGNMENT, 4);
 }
 
-//==========================================================================
-//
-// Matrices. OpenGL keeps its own.
-//
 //==========================================================================
 
 void FMatrix::SetIdentity()

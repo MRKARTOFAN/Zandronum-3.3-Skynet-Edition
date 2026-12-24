@@ -1,4 +1,4 @@
-// The one vertex shader for everything. It always writes all outputs, the fragment shader takes what it needs.
+// [Karto] The one vertex shader for everything. It always writes all outputs, the fragment shader takes what it needs.
 
 layout(location = 0) in vec3 a_Position;
 layout(location = 1) in vec2 a_TexCoord;
@@ -31,7 +31,7 @@ void main()
 	vec4 worldcoord = ModelMatrix * vec4(a_Position, 1.0);
 	vec4 eyeCoordPos = ModelViewMatrix * worldcoord;
 
-	// OpenGL does this, too.
+	// [Karto] OpenGL does this, too.
 	vk_Color = clamp(a_Color, 0.0, 1.0);
 	pixelpos.xyz = worldcoord.xyz;
 	pixelpos.w = -eyeCoordPos.z / eyeCoordPos.w;
@@ -56,7 +56,7 @@ void main()
 
 	gl_Position = ModelViewProjectionMatrix * worldcoord;
 	gl_PointSize = 1.0;
-	// The depth goes from 0 to 1 here, not from -1 to 1.
+	// [Karto] The depth goes from 0 to 1 here, not from -1 to 1.
 	gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;
 #ifdef CLIPPLANES
 	for (int i = 0; i < CLIPPLANES; i++) gl_ClipDistance[i] = dot(clipplanes[i], eyeCoordPos);

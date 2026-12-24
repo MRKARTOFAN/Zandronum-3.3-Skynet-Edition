@@ -1,4 +1,4 @@
-// What OpenGL does without a shader: 2D graphics and screen wipes.
+// [Karto] What OpenGL does without a shader: 2D graphics and screen wipes.
 
 varying vec4 fogparm;
 varying vec2 blendparm;
@@ -7,7 +7,7 @@ void main()
 {
 	vec4 texel = vk_Textured != 0 ? texture(tex, gl_TexCoord[0].st) : vec4(1.0);
 #ifdef BURN
-	// The coordinates of the second texture are where the fog normally is.
+	// [Karto] The coordinates of the second texture are where the fog normally is.
 	gl_FragColor = vec4(texture(texture2, fogparm.xy).rgb, texel.a * gl_Color.a);
 #else
 	if ((texturemode & 4) != 0) texel.rgb = 1.0 - texel.rgb;

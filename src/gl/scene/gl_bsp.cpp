@@ -2752,7 +2752,7 @@ void gl_OcclusionQueries()
 	}
 	Occ.tested = Occ.queue.Size();
 	Occ.queue.Clear();
-	gl_State.Flush();	// so that the card starts on them now and not only at the end of the frame
+	gl_State.Flush();	// [Karto] so that the card starts on them now and not only at the end of the frame
 
 	if (!gl.vulkan) glDisableClientState(GL_VERTEX_ARRAY);
 	GLRenderer->mVBO->BindVBO();	// the rest of the renderer expects it
