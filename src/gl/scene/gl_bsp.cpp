@@ -54,6 +54,7 @@
 #include "gl/scene/gl_spritecache.h"
 #include "gl/scene/gl_levelcache.h"
 #include "gl/scene/gl_wall.h"
+#include "gl/system/gl_cvars.h"
 #include "gl/textures/gl_material.h"
 #include "gl/utility/gl_clock.h"
 #include "gl/system/gl_interface.h"
@@ -681,6 +682,7 @@ class FSetupThread
 		unsigned numchunks;
 		FChunkResult *chunks;
 		std::atomic<unsigned> next;		// the next chunk for the helpers
+		bool lights;			// [Karto] the helpers also work out the dynamic light on its sprites
 	};
 
 	struct FHelper : public FSetupSink
@@ -742,6 +744,7 @@ class FSetupThread
 	std::atomic<bool> mHelperStop;
 	std::atomic<int> mHelpersActive;
 	std::atomic<FSpriteSplit *> mActiveSplit;	// the newest split sprite job
+	std::atomic<bool> mLightsListed;	// [Karto] only one split job per scene can list lights, the others would move the lists
 	char mPad6[64];
 	std::mutex mHelperMutex;
 	std::condition_variable mHelperWake;
@@ -831,6 +834,14 @@ class FSetupThread
 		const unsigned first = c * SPRITECHUNK;
 		const unsigned last = MIN(first + SPRITECHUNK, sp->numthings);
 		const bool kept = HelperSprites(h, *sp->job, sp->things, first, last, cr.start, cr.count);
+		if (kept && sp->lights)
+		{
+			for (unsigned i = 0; i < cr.count; i++)
+			{
+				const GLSprite &sprite = h->mSprites.Get(cr.start + i).sprite;
+				if (sprite.actor != NULL && !sprite.fullbright) gl_PrepareSpriteLight(sprite.actor, sprite.Colormap.colormap);
+			}
+		}
 		cr.state.store(kept ? RESULT_KEPT : RESULT_RETRY, std::memory_order_release);
 		return true;
 	}
@@ -864,6 +875,11 @@ class FSetupThread
 		{
 			new (&sp->chunks[c]) FChunkResult;
 			sp->chunks[c].state.store(RESULT_FREE, std::memory_order_relaxed);
+		}
+		sp->lights = gl_light_sprites && gl_lights && GLRenderer->mLightCount && gl_fixedcolormap < CM_FIRSTSPECIALCOLORMAP && !mLightsListed.exchange(true);
+		if (sp->lights)
+		{
+			for (unsigned k = 0; k < n; k++) gl_ListSpriteLights(sp->things[k]->subsector);
 		}
 		sp->next.store(0, std::memory_order_relaxed);
 		r.split = sp;
@@ -1022,6 +1038,8 @@ class FSetupThread
 	bool TakeHelperJob(const FSetupJob &job, FContext &ctx, FJobResult &r)
 	{
 		if (!HelperCanDo(job)) return false;
+		// [Karto] Lets the next frame take them from the cache; this one still has to make them.
+		if (job.type == FSetupJob::Sprites && !job.frontfake) gl_SpriteCache.AddSector(job.front, gl_drawinfo->drawlists[GLDL_TRANSLUCENT].picks);
 		unsigned s = r.state.load(std::memory_order_acquire);
 		if (s == RESULT_FREE && r.state.compare_exchange_strong(s, RESULT_BUSY, std::memory_order_acq_rel)) return false;
 		if (s == RESULT_BUSY) s = WaitResult(r.state);
@@ -1036,6 +1054,7 @@ class FSetupThread
 		// RESULT_SPLIT: the chunks go in in order. One that no helper has
 		// started yet is made here.
 		FSpriteSplit *sp = r.split;
+		if (!job.frontfake) gl_SpriteCache.ListThings(job.front, sp->things, sp->numthings);
 		sector_t *front = NULL;
 		for (unsigned c = 0; c < sp->numchunks; c++)
 		{
@@ -1067,6 +1086,7 @@ class FSetupThread
 		mHelperCount = MIN(n, mNumHelpers);
 		for (int s = 0; s < mNumStreams; s++) mStreams[s].mHelperCursor.store(0, std::memory_order_relaxed);
 		mActiveSplit.store(NULL, std::memory_order_relaxed);
+		mLightsListed.store(false, std::memory_order_relaxed);
 		mHelperStop.store(false);
 		mHelpersOn = true;
 		mHelperScene.fetch_add(1, std::memory_order_acq_rel);
@@ -1456,6 +1476,7 @@ static FSetupThread *SetupThread;
 static bool setupthreaded;	// the jobs of the current scene go to the setup thread
 static bool setupcandidate;	// the current scene can switch to the setup thread
 static int inlinewalls;		// walls made by the walk itself in the current scene
+static int inlinethings;	// the same for things, up to SETUP_STARTTHINGS
 
 // Small scenes (most portal scenes, small rooms) are faster without the
 // thread, so every scene starts without it. When a scene has had this many
@@ -1464,8 +1485,15 @@ static int inlinewalls;		// walls made by the walk itself in the current scene
 enum
 {
 	SETUP_WAKEWALLS = 64,
-	SETUP_STARTWALLS = 192
+	SETUP_STARTWALLS = 192,
+	SETUP_STARTTHINGS = 256
 };
+
+static inline void StartSetupThread()
+{
+	SetupThread->BeginScene();
+	setupthreaded = true;
+}
 
 static inline void CheckSetupThread()
 {
@@ -1473,11 +1501,17 @@ static inline void CheckSetupThread()
 	{
 		++inlinewalls;
 		if (inlinewalls == SETUP_WAKEWALLS) SetupThread->PreWake();
-		else if (inlinewalls == SETUP_STARTWALLS)
-		{
-			SetupThread->BeginScene();
-			setupthreaded = true;
-		}
+		else if (inlinewalls == SETUP_STARTWALLS) StartSetupThread();
+	}
+}
+
+// [Karto] An open map can have few walls but thousands of monsters.
+static inline void CheckSetupThread(sector_t *sector)
+{
+	if (setupcandidate && !setupthreaded && !gl_SpriteCache.HasSector(sector))
+	{
+		for (AActor *thing = sector->thinglist; thing && inlinethings < SETUP_STARTTHINGS; thing = thing->snext) ++inlinethings;
+		if (inlinethings >= SETUP_STARTTHINGS) StartSetupThread();
 	}
 }
 
@@ -1772,6 +1806,7 @@ static inline void RenderThings(FWalker &w, subsector_t * sub, sector_t * sector
 	sector_t * sec=sub->sector;
 	if (sec->thinglist != NULL)
 	{
+		if (!w.parallel) CheckSetupThread(sec);
 		if (WalkThreaded(w))
 		{
 			SetupThread->NewJob(w.stream, FSetupJob::Sprites, sub, sec, sector, fakearea, NULL);
@@ -3449,7 +3484,7 @@ void gl_RenderBSPNode (void *node)
 
 	setupcandidate = FSetupThread::Usable();
 	setupthreaded = false;
-	inlinewalls = 0;
+	inlinewalls = inlinethings = 0;
 	const area_t startarea = in_area;
 	try
 	{

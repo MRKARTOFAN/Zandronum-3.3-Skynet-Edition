@@ -155,8 +155,45 @@ void FSpriteCache::Store(const GLSprite *sprite, int renderclass, float ul, floa
 
 //==========================================================================
 
+// [Karto] Walking a list of thousands of things waits for memory at each step. With them listed, it can be asked for ahead.
+void FSpriteCache::ListThings(sector_t *sector, AActor **things, unsigned count)
+{
+	if (!mActive || sector != &sectors[sector->sectornum]) return;
+	FSectorEntries &se = mSectors[sector->sectornum];
+	if (se.serial != mSerial || se.made || se.listed) return;
+	se.start = mEntries.Reserve(count);
+	se.count = count;
+	se.listed = true;
+	for (unsigned i = 0; i < count; i++) mEntries[se.start + i].thing = things[i];
+}
+
 void FSpriteCache::MakeEntries(FSectorEntries &se, sector_t *sector)
 {
+	se.made = true;
+	if (se.listed)
+	{
+		const unsigned AHEAD = 12;
+		FEntry *entries = &mEntries[se.start];
+		unsigned used = 0;
+		for (unsigned i = 0; i < se.count; i++)
+		{
+			if (i + AHEAD < se.count)
+			{
+				PREFETCH(&entries[i + AHEAD].thing->SpriteRecord);
+				PREFETCH(&entries[i + AHEAD].thing->sprite);
+			}
+			AActor *thing = entries[i].thing;
+			if (thing->sprite == 0) continue;
+			if (thing->SpriteRecord.serial == mSerial) entries[used++] = mRecordEntries[thing->SpriteRecord.index];
+			else
+			{
+				FEntry entry = { thing, -1 };
+				entries[used++] = entry;
+			}
+		}
+		se.count = used;
+		return;
+	}
 	se.start = mEntries.Size();
 	for (AActor *thing = sector->thinglist; thing; thing = thing->snext)
 	{
@@ -173,7 +210,6 @@ void FSpriteCache::MakeEntries(FSectorEntries &se, sector_t *sector)
 		}
 	}
 	se.count = mEntries.Size() - se.start;
-	se.made = true;
 }
 
 bool FSpriteCache::AddSector(sector_t *sector, TArray<FSpritePick> &picks)
@@ -184,7 +220,7 @@ bool FSpriteCache::AddSector(sector_t *sector, TArray<FSpritePick> &picks)
 	{
 		se.serial = mSerial;
 		se.view = mView;
-		se.made = false;
+		se.made = se.listed = false;
 		return false;
 	}
 	if (se.view == mView) return false;

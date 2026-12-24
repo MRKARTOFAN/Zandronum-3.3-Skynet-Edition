@@ -310,9 +310,9 @@ if( NOT NO_GL )
 	include_directories( ${CMAKE_SOURCE_DIR}/zvulkan/include )
 	set( ZDOOM_LIBS ${ZDOOM_LIBS} zvulkan )
 	if( MSVC )
-		set_source_files_properties( gl/vulkan/vk_renderer.cpp PROPERTIES COMPILE_FLAGS "/std:c++17" )
+		set_source_files_properties( gl/vulkan/vk_renderer.cpp gl/vulkan/vk_dxgi.cpp PROPERTIES COMPILE_FLAGS "/std:c++17" )
 	else( MSVC )
-		set_source_files_properties( gl/vulkan/vk_renderer.cpp PROPERTIES COMPILE_FLAGS "-std=c++17" )
+		set_source_files_properties( gl/vulkan/vk_renderer.cpp gl/vulkan/vk_dxgi.cpp PROPERTIES COMPILE_FLAGS "-std=c++17" )
 	endif( MSVC )
 
 	# The renderer's setup thread (gl_bsp.cpp) uses std::thread.
@@ -893,6 +893,7 @@ if( NOT NO_GL )
 		gl/renderer/gl_renderstate.cpp
 		gl/renderer/gl_pipelinestate.cpp
 		gl/vulkan/vk_renderer.cpp
+		gl/vulkan/vk_dxgi.cpp
 		gl/renderer/gl_lightdata.cpp
 		gl/hqnx/init.cpp
 		gl/hqnx/hq2x.cpp

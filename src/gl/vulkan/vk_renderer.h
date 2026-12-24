@@ -66,6 +66,7 @@ public:
 	static void Destroy();
 
 	void SetVSync(bool on);
+	void RenewSwapchain();
 	void Present(bool finish);
 	void Submit();
 	void Clear(int buffers);

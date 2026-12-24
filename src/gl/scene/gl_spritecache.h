@@ -41,7 +41,7 @@ class FSpriteCache
 	{
 		unsigned serial, view;
 		unsigned start, count;
-		bool made;
+		bool made, listed;
 	};
 
 	struct FRenderClass
@@ -87,6 +87,7 @@ public:
 		return se.serial == mSerial && se.view != mView;
 	}
 	bool AddSector(sector_t *sector, TArray<FSpritePick> &picks);
+	void ListThings(sector_t *sector, AActor **things, unsigned count);
 
 	int GetClass(const GLSprite *sprite, int mode);
 	void ClassIsSet(int renderclass);

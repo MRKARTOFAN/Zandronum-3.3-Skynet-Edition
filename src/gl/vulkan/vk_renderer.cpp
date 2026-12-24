@@ -13,6 +13,7 @@
 #include "gl/system/gl_interface.h"
 #include "gl/renderer/gl_pipelinestate.h"
 #include "gl/vulkan/vk_renderer.h"
+#include "c_cvars.h"
 
 // [Karto] Same as in gl_system.h: Windows has a different DWORD.
 #define DWORD WINDOWS_DWORD
@@ -20,6 +21,7 @@
 #include <zvulkan/vulkancompatibledevice.h>
 #include <zvulkan/vulkanswapchain.h>
 #include <zvulkan/vulkansurface.h>
+#include "gl/vulkan/vk_dxgi.h"
 #undef DWORD
 
 #include <atomic>
@@ -31,6 +33,11 @@
 #include <unordered_map>
 
 FVulkanRenderer *vk;
+
+CUSTOM_CVAR(Bool, vid_vulkan_dxgi, true, CVAR_ARCHIVE | CVAR_GLOBALCONFIG | CVAR_NOINITCALL)
+{
+	if (vk != NULL) vk->RenewSwapchain();
+}
 
 void VulkanPrintLog(const char *typestr, const std::string &msg)
 {
@@ -188,6 +195,9 @@ struct FVkImpl
 	std::shared_ptr<VulkanSurface> surface;
 	std::shared_ptr<VulkanDevice> device;
 	std::shared_ptr<VulkanSwapChain> swapchain;
+#ifdef _WIN32
+	std::unique_ptr<FVkDxgi> dxgi;
+#endif
 	VkDevice dev;
 	VmaAllocator allocator;
 
@@ -213,6 +223,8 @@ struct FVkImpl
 
 	VkRenderPass presentpass;
 	VkFormat presentformat;
+	VkImageLayout presentfinallayout;
+	int presentwidth, presentheight;
 	VkPipelineLayout presentlayout;
 	VkPipeline presentpipeline;
 	FVkDescriptorSet presentset;
@@ -291,7 +303,7 @@ struct FVkImpl
 	void Submit(bool present = false, bool finish = false);
 	void RunJobs();
 	void RunJob(const FVkJob &job);
-	void PresentPicture();
+	void PresentPicture(const FVkJob *job = NULL);
 	void WaitIdle();
 	uint64_t LastSent();
 	void CheckError();
@@ -390,6 +402,7 @@ void FVkImpl::Init(void *window, int w, int h, bool debug)
 	presentpass = VK_NULL_HANDLE;
 	presentpipeline = VK_NULL_HANDLE;
 	presentformat = VK_FORMAT_UNDEFINED;
+	presentfinallayout = VK_IMAGE_LAYOUT_UNDEFINED;
 	shader = 0;
 	blendsrc = GL_SRC_ALPHA;
 	blenddst = GL_ONE_MINUS_SRC_ALPHA;
@@ -406,6 +419,11 @@ void FVkImpl::Init(void *window, int w, int h, bool debug)
 #endif
 	VulkanDeviceBuilder builder;
 	builder.Surface(surface);
+#ifdef _WIN32
+	builder.OptionalExtension(VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME);
+	builder.OptionalExtension(VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME);
+	builder.OptionalExtension(VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME);
+#endif
 	std::vector<VulkanCompatibleDevice> devices = builder.FindDevices(instance);
 	if (devices.empty()) VulkanError("no graphics card with Vulkan support found");
 	device = std::make_shared<VulkanDevice>(instance, surface, devices[0]);
@@ -518,6 +536,9 @@ void FVkImpl::Shutdown()
 	for (size_t i = 0; i < samplers.size(); i++) vkDestroySampler(dev, samplers[i].sampler, NULL);
 	for (size_t i = 0; i < setpools.size(); i++) vkDestroyDescriptorPool(dev, setpools[i], NULL);
 	for (size_t i = 0; i < presentbuffers.size(); i++) vkDestroyFramebuffer(dev, presentbuffers[i], NULL);
+#ifdef _WIN32
+	dxgi.reset();
+#endif
 	presentsemaphores.clear();
 	for (int i = 0; i <= FRAMES_IN_FLIGHT; i++)
 	{
@@ -969,6 +990,16 @@ void FVkImpl::RunJobs()
 
 void FVkImpl::RunJob(const FVkJob &job)
 {
+#ifdef _WIN32
+	// [Karto] Every submission costs time, and this one can hold the whole frame.
+	if (dxgi != NULL && job.present && !job.finish)
+	{
+		PresentPicture(&job);
+		std::lock_guard<std::mutex> lock(mutex);
+		submitted = job.submit.serial;
+		return;
+	}
+#endif
 	const VkCommandBuffer cmds[] = { job.submit.upload, job.submit.commands };
 	VkSubmitInfo info = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
 	info.commandBufferCount = job.upload ? 2 : 1;
@@ -2023,7 +2054,33 @@ void FVkImpl::UpdateSwapchain()
 	for (size_t i = 0; i < presentbuffers.size(); i++) vkDestroyFramebuffer(dev, presentbuffers[i], NULL);
 	presentbuffers.clear();
 	presentsemaphores.clear();
-	try
+	std::vector<VkImageView> views;
+	VkFormat format = VK_FORMAT_UNDEFINED;
+	VkImageLayout layout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+	presentwidth = width;
+	presentheight = height;
+#ifdef _WIN32
+	if (vid_vulkan_dxgi && !vsync && FVkDxgi::IsPossible(device.get()) && width > 0 && height > 0)
+	{
+		swapchain = VulkanSwapChainBuilder().Create(device.get());
+		if (dxgi == NULL) dxgi.reset(new FVkDxgi(device.get()));
+		const std::string problem = dxgi->Open(width, height);
+		if (problem.empty())
+		{
+			for (const FVkDxgi::FPicture &picture : dxgi->Pictures()) views.push_back(picture.view);
+			format = VkFormat(FVkDxgi::FORMAT);
+			layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+		}
+		else
+		{
+			Printf("Vulkan pictures can't be shown through Direct3D (%s)\n", problem.c_str());
+			dxgi.reset();
+			vid_vulkan_dxgi = false;
+		}
+	}
+	else dxgi.reset();
+#endif
+	if (views.empty()) try
 	{
 		swapchain->Create(width, height, 3, vsync, false, false);
 	}
@@ -2031,17 +2088,25 @@ void FVkImpl::UpdateSwapchain()
 	{
 		I_FatalError("Vulkan: %s", err.what());
 	}
-	if (swapchain->Lost() || swapchain->ImageCount() == 0)
+	if (views.empty())
 	{
-		swapchaindirty = true;	// [Karto] the window is minimized
-		return;
+		if (swapchain->Lost() || swapchain->ImageCount() == 0)
+		{
+			swapchaindirty = true;	// [Karto] the window is minimized
+			return;
+		}
+		for (int i = 0; i < swapchain->ImageCount(); i++) views.push_back(swapchain->GetImageView(i)->view);
+		format = swapchain->Format().format;
+		presentwidth = swapchain->Width();
+		presentheight = swapchain->Height();
 	}
 
-	if (swapchain->Format().format != presentformat)
+	if (format != presentformat || layout != presentfinallayout)
 	{
 		if (presentpipeline != VK_NULL_HANDLE) vkDestroyPipeline(dev, presentpipeline, NULL);
 		if (presentpass != VK_NULL_HANDLE) vkDestroyRenderPass(dev, presentpass, NULL);
-		presentformat = swapchain->Format().format;
+		presentformat = format;
+		presentfinallayout = layout;
 
 		VkAttachmentDescription attachment = {};
 		attachment.format = presentformat;
@@ -2049,7 +2114,7 @@ void FVkImpl::UpdateSwapchain()
 		attachment.loadOp = attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
 		attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
 		attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-		attachment.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+		attachment.finalLayout = layout;
 		const VkAttachmentReference color = { 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
 		VkSubpassDescription subpass = {};
 		subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
@@ -2116,20 +2181,25 @@ void FVkImpl::UpdateSwapchain()
 		vkDestroyShaderModule(dev, stages[1].module, NULL);
 	}
 
-	for (int i = 0; i < swapchain->ImageCount(); i++)
+	for (size_t i = 0; i < views.size(); i++)
 	{
 		VkFramebufferCreateInfo info = { VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
 		info.renderPass = presentpass;
 		info.attachmentCount = 1;
-		info.pAttachments = &swapchain->GetImageView(i)->view;
-		info.width = swapchain->Width();
-		info.height = swapchain->Height();
+		info.pAttachments = &views[i];
+		info.width = presentwidth;
+		info.height = presentheight;
 		info.layers = 1;
 		VkFramebuffer fb;
 		Check(vkCreateFramebuffer(dev, &info, NULL, &fb), "vkCreateFramebuffer");
 		presentbuffers.push_back(fb);
 		presentsemaphores.push_back(std::unique_ptr<VulkanSemaphore>(new VulkanSemaphore(device.get())));
 	}
+}
+
+void FVulkanRenderer::RenewSwapchain()
+{
+	d->swapchaindirty = true;
 }
 
 void FVulkanRenderer::SetVSync(bool on)
@@ -2139,18 +2209,25 @@ void FVulkanRenderer::SetVSync(bool on)
 	d->swapchaindirty = true;
 }
 
-void FVkImpl::PresentPicture()
+void FVkImpl::PresentPicture(const FVkJob *job)
 {
 	FVkPresentSlot &slot = presentslots[framecount % (FRAMES_IN_FLIGHT + 1)];
+#ifdef _WIN32
+	if (dxgi != NULL) dxgi->WaitForDrawn(FRAMES_IN_FLIGHT + 1);
+	else
+#endif
 	CheckVulkanError(vkWaitForFences(dev, 1, &slot.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+#ifdef _WIN32
+	const int image = dxgi != NULL ? dxgi->NextPicture() : swapchain->AcquireImage(slot.acquired.get());
+#else
 	const int image = swapchain->AcquireImage(slot.acquired.get());
+#endif
 	if (image < 0)
 	{
 		presentlost = swapchain->Lost();
 		return;
 	}
 	framecount++;
-	CheckVulkanError(vkResetFences(dev, 1, &slot.fence), "vkResetFences");
 
 	const VkCommandBuffer cmd = slot.commands;
 	VkCommandBufferBeginInfo begin = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
@@ -2162,19 +2239,44 @@ void FVkImpl::PresentPicture()
 	VkRenderPassBeginInfo info = { VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
 	info.renderPass = presentpass;
 	info.framebuffer = presentbuffers[image];
-	info.renderArea.extent.width = swapchain->Width();
-	info.renderArea.extent.height = swapchain->Height();
+	info.renderArea.extent.width = presentwidth;
+	info.renderArea.extent.height = presentheight;
 	vkCmdBeginRenderPass(cmd, &info, VK_SUBPASS_CONTENTS_INLINE);
 	const VkViewport viewport = { 0.f, 0.f, float(info.renderArea.extent.width), float(info.renderArea.extent.height), 0.f, 1.f };
 	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, presentpipeline);
 	vkCmdSetViewport(cmd, 0, 1, &viewport);
 	vkCmdSetScissor(cmd, 0, 1, &info.renderArea);
 	vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, presentlayout, 0, 1, &presentset.set, 0, NULL);
-	const int height = swapchain->Height();
+	const int height = presentheight;
 	vkCmdPushConstants(cmd, presentlayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(height), &height);
 	vkCmdDraw(cmd, 3, 1, 0, 0);
 	vkCmdEndRenderPass(cmd);
 	Barrier(cmd, colorimage, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_ACCESS_SHADER_READ_BIT, drawaccess, TEXTURE_STAGE, drawstage);
+#ifdef _WIN32
+	if (dxgi != NULL)
+	{
+		VkImageMemoryBarrier barrier = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+		barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+		barrier.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+		barrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+		barrier.srcQueueFamilyIndex = device->GraphicsFamily;
+		barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL;
+		barrier.image = dxgi->Pictures()[image].image;
+		barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		barrier.subresourceRange.levelCount = barrier.subresourceRange.layerCount = 1;
+		vkCmdPipelineBarrier(cmd, drawstage, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, NULL, 0, NULL, 1, &barrier);
+		CheckVulkanError(vkEndCommandBuffer(cmd), "vkEndCommandBuffer");
+		VkCommandBuffer cmds[3];
+		unsigned int count = 0;
+		if (job != NULL && job->upload) cmds[count++] = job->submit.upload;
+		if (job != NULL) cmds[count++] = job->submit.commands;
+		cmds[count++] = cmd;
+		const VkResult result = dxgi->Send(cmds, count, job != NULL ? job->submit.fence : VK_NULL_HANDLE);
+		if (result == VK_ERROR_OUT_OF_DATE_KHR) presentlost = true;
+		else CheckVulkanError(result, "vkQueueSubmit");
+		return;
+	}
+#endif
 	CheckVulkanError(vkEndCommandBuffer(cmd), "vkEndCommandBuffer");
 
 	VkSubmitInfo submit = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
@@ -2184,6 +2286,7 @@ void FVkImpl::PresentPicture()
 	submit.pWaitSemaphores = &slot.acquired->semaphore;
 	submit.pWaitDstStageMask = &drawstage;
 	submit.pSignalSemaphores = &presentsemaphores[image]->semaphore;
+	CheckVulkanError(vkResetFences(dev, 1, &slot.fence), "vkResetFences");
 	CheckVulkanError(vkQueueSubmit(device->GraphicsQueue, 1, &submit, slot.fence), "vkQueueSubmit");
 	swapchain->QueuePresent(image, presentsemaphores[image].get());
 	presentlost = swapchain->Lost();

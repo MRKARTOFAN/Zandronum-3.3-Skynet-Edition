@@ -350,6 +350,40 @@ bool gl_GetSpriteLight(AActor *self, fixed_t x, fixed_t y, fixed_t z, subsector_
 }
 
 
+static bool gl_GetKeptSpriteLight(AActor *self, fixed_t x, fixed_t y, fixed_t z, subsector_t *subsec, int desaturation, float *out)
+{
+	if (self != NULL && self->SpriteLight.frame == gl_spritelightframe && self->SpriteLight.x == x && self->SpriteLight.y == y &&
+		self->SpriteLight.z == z && self->SpriteLight.desaturation == desaturation)
+	{
+		memcpy(out, self->SpriteLight.color, sizeof(self->SpriteLight.color));
+		return self->SpriteLight.changed;
+	}
+	const bool res = gl_GetSpriteLight(self, x, y, z, subsec, desaturation, out);
+	if (self != NULL)
+	{
+		self->SpriteLight.frame = gl_spritelightframe;
+		self->SpriteLight.x = x;
+		self->SpriteLight.y = y;
+		self->SpriteLight.z = z;
+		self->SpriteLight.desaturation = desaturation;
+		memcpy(self->SpriteLight.color, out, sizeof(self->SpriteLight.color));
+		self->SpriteLight.changed = res;
+	}
+	return res;
+}
+
+// [Karto] Several threads can prepare sprites, but only while nobody lists the lights of a subsector.
+void gl_ListSpriteLights(subsector_t *subsec)
+{
+	OVERRIDE_LIGHTS_SIZE_IF_NECESSARY
+	GetSubsectorSpriteLights(subsec, gl_lights_size);
+}
+
+void gl_PrepareSpriteLight(AActor *thing, int desaturation)
+{
+	float light[3];
+	gl_GetKeptSpriteLight(thing, thing->x, thing->y, thing->z+(thing->height>>1), thing->subsector, desaturation, light);
+}
 
 //==========================================================================
 //
@@ -365,28 +399,7 @@ static int gl_SetSpriteLight(AActor *self, fixed_t x, fixed_t y, fixed_t z, subs
 	float result[4]; // Korshun.
 
 	gl_GetLightColor(lightlevel, rellight, cm, &r, &g, &b, weapon);
-	const int desaturation = cm? cm->colormap : 0;
-	bool res;
-	if (self != NULL && self->SpriteLight.frame == gl_spritelightframe && self->SpriteLight.x == x && self->SpriteLight.y == y &&
-		self->SpriteLight.z == z && self->SpriteLight.desaturation == desaturation)
-	{
-		memcpy(result, self->SpriteLight.color, sizeof(self->SpriteLight.color));
-		res = self->SpriteLight.changed;
-	}
-	else
-	{
-		res = gl_GetSpriteLight(self, x, y, z, subsec, desaturation, result);
-		if (self != NULL)
-		{
-			self->SpriteLight.frame = gl_spritelightframe;
-			self->SpriteLight.x = x;
-			self->SpriteLight.y = y;
-			self->SpriteLight.z = z;
-			self->SpriteLight.desaturation = desaturation;
-			memcpy(self->SpriteLight.color, result, sizeof(self->SpriteLight.color));
-			self->SpriteLight.changed = res;
-		}
-	}
+	const bool res = gl_GetKeptSpriteLight(self, x, y, z, subsec, cm? cm->colormap : 0, result);
 	if (!res || glset.lightmode == 8)
 	{
 		r *= ThingColor.r/255.f;
