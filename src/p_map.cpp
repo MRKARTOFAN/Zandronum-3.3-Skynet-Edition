@@ -1511,7 +1511,8 @@ bool P_CheckPosition(AActor *thing, fixed_t x, fixed_t y, FCheckPosition &tm, bo
 	FBoundingBox box(x, y, thing->radius);
 
 	{
-		FBlockThingsIterator it2(box);
+		// PIT_CheckThing does nothing for actors that aren't near.
+		FBlockThingsIterator it2(box, thing, x, y);
 		AActor *th;
 		while ((th = it2.Next()))
 		{
@@ -1701,7 +1702,7 @@ bool P_TestMobjZ(AActor *actor, bool quick, AActor **pOnmobj)
 		return true;
 	}
 
-	FBlockThingsIterator it(FBoundingBox(actor->x, actor->y, actor->radius));
+	FBlockThingsIterator it(FBoundingBox(actor->x, actor->y, actor->radius), actor, actor->x, actor->y);
 	AActor *thing;
 
 	while ((thing = it.Next()))

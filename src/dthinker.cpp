@@ -443,6 +443,15 @@ void DThinker::RunThinkers ()
 	ThinkCycles.Unclock();
 }
 
+#if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 1)
+#include <xmmintrin.h>
+#define PREFETCH_MEMORY(p) _mm_prefetch((const char *)(p), _MM_HINT_T0)
+#else
+#define PREFETCH_MEMORY(p) (void)0
+#endif
+// How much of an actor Tick() usually reads
+enum { THINKER_PREFETCH = 576 };
+
 int DThinker::TickThinkers (FThinkerList *list, FThinkerList *dest)
 {
 	int count = 0;
@@ -457,6 +466,13 @@ int DThinker::TickThinkers (FThinkerList *list, FThinkerList *dest)
 	{
 		++count;
 		NextToThink = node->NextThinker;
+		// Most of the time here is spent on waiting for the next thinker's
+		// memory, so ask for it now. That's only a hint: it doesn't matter
+		// if it's something smaller than an actor.
+		for (size_t line = 0; line < THINKER_PREFETCH; line += 64)
+		{
+			PREFETCH_MEMORY((const char *)NextToThink + line);
+		}
 		if (node->ObjectFlags & OF_JustSpawned)
 		{
 			// Leave OF_JustSpawn set until after Tick() so the ticker can check it.

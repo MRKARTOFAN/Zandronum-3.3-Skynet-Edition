@@ -544,10 +544,12 @@ bool P_Thing_Raise(AActor *thing, bool byClient)
 	thing->flags |= MF_SOLID;
 	thing->height = info->height;	// [RH] Use real height
 	thing->radius = info->radius;	// [RH] Use real radius
+	thing->UpdateBlockNodes();
 	if (!P_CheckPosition (thing, thing->x, thing->y) && !byClient)
 	{
 		thing->flags = oldflags;
 		thing->radius = oldradius;
+		thing->UpdateBlockNodes();
 		thing->height = oldheight;
 		return false;
 	}
@@ -583,12 +585,14 @@ bool P_Thing_CanRaise(AActor *thing)
 	thing->flags |= MF_SOLID;
 	thing->height = info->height;
 	thing->radius = info->radius;
+	thing->UpdateBlockNodes();
 
 	bool check = P_CheckPosition (thing, thing->x, thing->y);
 
 	// Restore checked properties
 	thing->flags = oldflags;
 	thing->radius = oldradius;
+	thing->UpdateBlockNodes();
 	thing->height = oldheight;
 
 	if (!check)

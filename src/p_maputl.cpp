@@ -34,6 +34,7 @@
 #include "doomdef.h"
 #include "doomstat.h"
 #include "p_local.h"
+#include "m_alloc.h"
 #include "p_3dmidtex.h"
 
 // State.
@@ -306,8 +307,10 @@ void AActor::UnlinkFromWorld ()
 		// [RH] Unlink from all blocks this actor uses
 		FBlockNode *block = this->BlockNode;
 
+		if (block != NULL) FBlockThingsIterator::ActorUnlinks (this);
 		while (block != NULL)
 		{
+			blockthings[block->BlockIndex].Remove (block);
 			if (block->NextActor != NULL)
 			{
 				block->NextActor->PrevActor = block->PrevActor;
@@ -407,12 +410,17 @@ void AActor::LinkToWorld (sector_t *sec)
 			y1 = MAX (0, y1);
 			x2 = MIN (bmapwidth - 1, x2);
 			y2 = MIN (bmapheight - 1, y2);
+			const unsigned int span = (x1 != x2 || y1 != y2) ? FBlockNode::SPANS : 0;
+			FBlockNode::LinkCount++;
 			for (int y = y1; y <= y2; ++y)
 			{
 				for (int x = x1; x <= x2; ++x)
 				{
 					FBlockNode **link = &blocklinks[y*bmapwidth + x];
 					FBlockNode *node = FBlockNode::Create (this, x, y);
+					node->LinkTime = FBlockNode::LinkCount;
+					node->Span = span | (x > x1 ? FBlockNode::NOTLEFT : 0) | (y > y1 ? FBlockNode::NOTBOTTOM : 0);
+					blockthings[y*bmapwidth + x].Add (node);
 
 					// Link in to block
 					if ((node->NextActor = *link) != NULL)
@@ -613,6 +621,65 @@ void AActor::SetOrigin (fixed_t ix, fixed_t iy, fixed_t iz)
 
 FBlockNode *FBlockNode::FreeBlocks = NULL;
 
+unsigned int FBlockNode::LinkCount = 0;
+FBlockThings *blockthings;
+
+void FBlockThings::Add (FBlockNode *node)
+{
+	if (Count == Size)
+	{
+		Size = Size > 0 ? Size * 2 : 8;
+		Things = (FBlockThing *)M_Realloc (Things, Size * sizeof(FBlockThing));
+		Nodes = (FBlockNode **)M_Realloc (Nodes, Size * sizeof(FBlockNode *));
+	}
+	FBlockThing &th = Things[Count];
+	th.x = node->Me->x;
+	th.y = node->Me->y;
+	th.radius = node->Me->radius;
+	th.Span = node->Span;
+	Nodes[Count] = node;
+	node->Index = Count++;
+	Changes++;
+}
+
+void FBlockThings::Remove (FBlockNode *node)
+{
+	Things[node->Index].radius = GAP;
+	Nodes[node->Index] = NULL;
+	Gaps++;
+	Changes++;
+	while (Count > 0 && Nodes[Count - 1] == NULL)
+	{
+		Count--;
+		Gaps--;
+	}
+	if (Gaps > 4 && Gaps * 2 > Count) CloseGaps ();
+}
+
+void FBlockThings::CloseGaps ()
+{
+	unsigned int n = 0;
+	for (unsigned int i = 0; i < Count; i++)
+	{
+		if (Nodes[i] == NULL) continue;
+		if (i != n)
+		{
+			Things[n] = Things[i];
+			Nodes[n] = Nodes[i];
+			Nodes[n]->Index = n;
+		}
+		n++;
+	}
+	Count = n;
+	Gaps = 0;
+}
+
+void FBlockThings::Free ()
+{
+	if (Things != NULL) M_Free (Things);
+	if (Nodes != NULL) M_Free (Nodes);
+}
+
 FBlockNode *FBlockNode::Create (AActor *who, int x, int y)
 {
 	FBlockNode *block;
@@ -784,6 +851,8 @@ line_t *FBlockLinesIterator::Next()
 
 FBlockThingsIterator::FBlockThingsIterator()
 {
+	Boxed = false;
+	NearActor = NULL;
 	minx = maxx = 0;
 	miny = maxy = 0;
 	ClearHash();
@@ -796,7 +865,8 @@ FBlockThingsIterator::FBlockThingsIterator(int _minx, int _miny, int _maxx, int 
 	maxx = _maxx;
 	miny = _miny;
 	maxy = _maxy;
-	ClearHash();
+	StartBox();
+	NearActor = NULL;
 	Reset();
 }
 
@@ -806,7 +876,21 @@ FBlockThingsIterator::FBlockThingsIterator(const FBoundingBox &box)
 	miny = GetSafeBlockY(box.Bottom() - bmaporgy);
 	maxx = GetSafeBlockX(box.Right() - bmaporgx);
 	minx = GetSafeBlockX(box.Left() - bmaporgx);
-	ClearHash();
+	StartBox();
+	NearActor = NULL;
+	Reset();
+}
+
+FBlockThingsIterator::FBlockThingsIterator(const FBoundingBox &box, const AActor *nearactor, fixed_t nearx, fixed_t neary)
+{
+	maxy = GetSafeBlockY(box.Top() - bmaporgy);
+	miny = GetSafeBlockY(box.Bottom() - bmaporgy);
+	maxx = GetSafeBlockX(box.Right() - bmaporgx);
+	minx = GetSafeBlockX(box.Left() - bmaporgx);
+	StartBox();
+	NearActor = nearactor;
+	NearX = nearx;
+	NearY = neary;
 	Reset();
 }
 
@@ -833,9 +917,16 @@ void FBlockThingsIterator::StartBlock(int x, int y)
 { 
 	curx = x; 
 	cury = y; 
+	Things = NULL;
 	if (x >= 0 && y >= 0 && x < bmapwidth && y <bmapheight)
 	{
 		block = blocklinks[y*bmapwidth + x];
+		if (Boxed && !Strayed)
+		{
+			Things = &blockthings[y*bmapwidth + x];
+			Pos = Things->Count;
+			StartChanges = Things->Changes;
+		}
 	}
 	else
 	{
@@ -863,8 +954,216 @@ void FBlockThingsIterator::SwitchBlock(int x, int y)
 //
 //===========================================================================
 
+FBlockThingsIterator *FBlockThingsIterator::InUse = NULL;
+
+void FBlockThingsIterator::StartBox ()
+{
+	Boxed = true;
+	Strayed = false;
+	StartLinkCount = FBlockNode::LinkCount;
+	PrevInUse = InUse;
+	InUse = this;
+}
+
+bool FBlockThingsIterator::WasSeen (AActor *actor) const
+{
+	for (unsigned int i = 0; i < Seen.Size(); i++)
+	{
+		if (Seen[i] == actor) return true;
+	}
+	return false;
+}
+
+//===========================================================================
+//
+// FBlockThingsIterator :: NoteUnlink
+//
+// If the actor is linked again somewhere else while the iterator is in use,
+// its block nodes can't tell anymore if it was seen, so remember that now.
+//
+//===========================================================================
+
+void FBlockThingsIterator::NoteUnlink (AActor *actor)
+{
+	if (Strayed) return;
+	for (FBlockNode *node = actor->BlockNode; node != NULL; node = node->NextBlock)
+	{
+		if (node == block)
+		{
+			// This was to be the next one. The iterator goes on from this node
+			// nevertheless, wherever it leads to when it's used again. The
+			// flags of the actors there don't tell anything about this box.
+			CollectSeen ();
+			return;
+		}
+	}
+	for (FBlockNode *node = actor->BlockNode; node != NULL; node = node->NextBlock)
+	{
+		// If it was linked while the iterator was in use, this is known already.
+		if (!(node->Span & FBlockNode::SPANS) || (int)(node->LinkTime - StartLinkCount) > 0) return;
+
+		const int x = node->BlockIndex % bmapwidth;
+		const int y = node->BlockIndex / bmapwidth;
+		if (x < minx || x > maxx || y < miny || y > cury || (y == cury && x > curx)) continue;
+
+		bool seen = true;
+		if (y == cury && x == curx)
+		{
+			if (Things != NULL && Things->Changes == StartChanges)
+			{
+				seen = node->Index >= Pos;
+			}
+			else
+			{
+				for (FBlockNode *ahead = block; ahead != NULL && seen; ahead = ahead->NextActor)
+				{
+					if (ahead == node) seen = false;
+				}
+			}
+		}
+		if (seen)
+		{
+			Seen.Push (actor);
+			return;
+		}
+	}
+}
+
+//===========================================================================
+//
+// FBlockThingsIterator :: CollectSeen
+//
+// Puts all actors in several blocks that were seen so far into Seen.
+//
+//===========================================================================
+
+void FBlockThingsIterator::CollectSeen ()
+{
+	for (int y = MAX(miny, 0); y <= cury && y < bmapheight; y++)
+	{
+		for (int x = MAX(minx, 0); x <= maxx && x < bmapwidth && (y < cury || x <= curx); x++)
+		{
+			for (FBlockNode *node = blocklinks[y*bmapwidth + x]; node != NULL; node = node->NextActor)
+			{
+				if (y == cury && x == curx && node == block) break;
+				// Those that were linked in the meantime are in there already, if they were seen.
+				if ((node->Span & FBlockNode::SPANS) && (int)(node->LinkTime - StartLinkCount) <= 0 && !WasSeen (node->Me))
+				{
+					Seen.Push (node->Me);
+				}
+			}
+		}
+	}
+	Strayed = true;
+	Things = NULL;
+}
+
+AActor *FBlockThingsIterator::NextInBox ()
+{
+	for (;;)
+	{
+		if (Things != NULL && Things->Changes == StartChanges)
+		{
+			// Go through the array.
+			const FBlockThing *things = Things->Things;
+			const bool relinked = FBlockNode::LinkCount != StartLinkCount;
+			const unsigned int skip = (curx > minx ? FBlockNode::NOTLEFT : 0) | (cury > miny ? FBlockNode::NOTBOTTOM : 0);
+			unsigned int pos = Pos;
+
+			while (pos > 0)
+			{
+				const FBlockThing &th = things[--pos];
+				if (NearActor != NULL)
+				{
+					const fixed_t blockdist = th.radius + NearActor->radius;
+					if ((abs(th.x - NearX) >= blockdist) | (abs(th.y - NearY) >= blockdist))
+					{
+						// If it was linked while the iterator was in use, it still counts as seen.
+						if (relinked && (th.Span & FBlockNode::SPANS))
+						{
+							FBlockNode *node = Things->Nodes[pos];
+							if (node != NULL && (int)(node->LinkTime - StartLinkCount) > 0 && !WasSeen (node->Me)) Seen.Push (node->Me);
+						}
+						continue;
+					}
+				}
+				FBlockNode *node = Things->Nodes[pos];
+				if (node == NULL)
+				{
+					continue;
+				}
+				// Don't recheck things that were already checked. If a thing
+				// doesn't span blocks, it can only ever be checked once.
+				if (th.Span & FBlockNode::SPANS)
+				{
+					if (!relinked || (int)(node->LinkTime - StartLinkCount) <= 0)
+					{
+						if (th.Span & skip) continue;
+					}
+					else
+					{
+						if (WasSeen (node->Me)) continue;
+						Seen.Push (node->Me);
+					}
+				}
+				Pos = pos;
+				block = node->NextActor;
+				return node->Me;
+			}
+			Pos = 0;
+		}
+		else
+		{
+			// Something was linked into or out of this block since the last
+			// call: go on through the list from where we were.
+			Things = NULL;
+			while (block != NULL)
+			{
+				FBlockNode *node = block;
+				AActor *me = node->Me;
+				block = node->NextActor;
+
+				if (node->Span & FBlockNode::SPANS)
+				{
+					if (!Strayed && (int)(node->LinkTime - StartLinkCount) <= 0)
+					{
+						if (((node->Span & FBlockNode::NOTLEFT) && curx > minx) ||
+							((node->Span & FBlockNode::NOTBOTTOM) && cury > miny))
+						{
+							continue;
+						}
+					}
+					else
+					{
+						if (WasSeen (me)) continue;
+						Seen.Push (me);
+					}
+				}
+				if (NearActor != NULL)
+				{
+					const fixed_t blockdist = me->radius + NearActor->radius;
+					if (abs(me->x - NearX) >= blockdist || abs(me->y - NearY) >= blockdist)
+					{
+						continue;
+					}
+				}
+				return me;
+			}
+		}
+
+		if (++curx > maxx)
+		{
+			curx = minx;
+			if (++cury > maxy) return NULL;
+		}
+		StartBlock(curx, cury);
+	}
+}
+
 AActor *FBlockThingsIterator::Next(bool centeronly)
 {
+	if (Boxed && !centeronly) return NextInBox();
+
 	for (;;)
 	{
 		while (block != NULL)

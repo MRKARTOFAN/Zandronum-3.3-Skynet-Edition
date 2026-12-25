@@ -189,6 +189,7 @@ int				bmapnegx;		// min negs of block map before wrapping
 int				bmapnegy;
 
 FBlockNode**	blocklinks;		// for thing chains
+static int		NumBlockThings;
 
 
 // REJECT
@@ -3191,6 +3192,9 @@ void P_LoadBlockMap (MapData * map)
 	count = bmapwidth*bmapheight;
 	blocklinks = new FBlockNode *[count];
 	memset (blocklinks, 0, count*sizeof(*blocklinks));
+	blockthings = new FBlockThings[count];
+	memset (blockthings, 0, count*sizeof(*blockthings));
+	NumBlockThings = count;
 	blockmap = blockmaplump+4;
 }
 
@@ -3808,6 +3812,9 @@ void P_FreeLevelData ()
 	{
 		delete[] blocklinks;
 		blocklinks = NULL;
+		for (int i = 0; i < NumBlockThings; i++) blockthings[i].Free ();
+		delete[] blockthings;
+		blockthings = NULL;
 	}
 	if (PolyBlockMap != NULL)
 	{

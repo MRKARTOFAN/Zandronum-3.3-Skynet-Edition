@@ -60,6 +60,7 @@ void ACustomBridge::BeginPlay ()
 		height = args[1] ? args[1] << FRACBITS : 4 * FRACUNIT;
 		RenderStyle = STYLE_Normal;
 	}
+	UpdateBlockNodes();
 }
 
 void ACustomBridge::Destroy()
@@ -115,6 +116,7 @@ DEFINE_ACTION_FUNCTION(AActor, A_BridgeOrbit)
 	self->angle += rotationspeed;
 	self->x = self->target->x + rotationradius * finecosine[self->angle >> ANGLETOFINESHIFT];
 	self->y = self->target->y + rotationradius * finesine[self->angle >> ANGLETOFINESHIFT];
+	self->UpdateBlockNodes();
 	self->z = self->target->z;
 }
 
@@ -169,6 +171,7 @@ void AInvisibleBridge::BeginPlay ()
 	Super::BeginPlay ();
 	if (args[0])
 		radius = args[0] << FRACBITS;
+	UpdateBlockNodes();
 	if (args[1])
 		height = args[1] << FRACBITS;
 }

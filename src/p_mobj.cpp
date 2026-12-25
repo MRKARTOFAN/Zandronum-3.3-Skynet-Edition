@@ -1397,6 +1397,7 @@ bool AActor::Grind(bool items)
 			flags &= ~MF_SOLID;
 			flags3 |= MF3_DONTGIB;
 			height = radius = 0;
+			UpdateBlockNodes();
 			SetState (state);
 			if (isgeneric)	// Not a custom crush state, so colorize it appropriately.
 			{
@@ -1432,6 +1433,7 @@ bool AActor::Grind(bool items)
 				flags &= ~MF_SOLID;
 				flags3 |= MF3_DONTGIB;
 				height = radius = 0;
+				UpdateBlockNodes();
 				return false;
 			}
 
@@ -1442,6 +1444,7 @@ bool AActor::Grind(bool items)
 				gib->alpha = alpha;
 				gib->height = 0;
 				gib->radius = 0;
+				gib->UpdateBlockNodes();
 
 				// [BB] Apparently Skulltag always has let the clients spawn the gibs.
 				// Whether or not this is intentional, if the clients spawn the gibs on
@@ -7184,6 +7187,7 @@ bool P_CheckMissileSpawn (AActor* th, fixed_t maxdist, bool bExplode, bool bClie
 		while (TVector2<double>(advance).LengthSquared() >= maxsquared);
 		th->x += FLOAT2FIXED(advance.X);
 		th->y += FLOAT2FIXED(advance.Y);
+		th->UpdateBlockNodes();
 		th->z += FLOAT2FIXED(advance.Z);
 	}
 

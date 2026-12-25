@@ -549,6 +549,7 @@ bool P_Move (AActor *actor)
 	{
 		actor->x = origx;
 		actor->y = origy;
+		actor->UpdateBlockNodes();
 		movefactor *= FRACUNIT / ORIG_FRICTION_FACTOR / 4;
 		actor->velx += FixedMul (deltax, movefactor);
 		actor->vely += FixedMul (deltay, movefactor);
@@ -2943,6 +2944,7 @@ static bool P_CheckForResurrection(AActor *self, bool usevilestates)
 				bool check = P_CheckPosition(corpsehit, corpsehit->x, corpsehit->y);
 				corpsehit->flags = oldflags;
 				corpsehit->radius = oldradius;
+				corpsehit->UpdateBlockNodes();
 				corpsehit->height = oldheight;
 				if (!check) continue;
 
@@ -3011,6 +3013,7 @@ static bool P_CheckForResurrection(AActor *self, bool usevilestates)
 				{
 					corpsehit->height = info->height;	// [RH] Use real mobj height
 					corpsehit->radius = info->radius;	// [RH] Use real radius
+					corpsehit->UpdateBlockNodes();
 				}
 
 				corpsehit->Revive();

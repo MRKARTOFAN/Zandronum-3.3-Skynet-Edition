@@ -1193,10 +1193,12 @@ DEFINE_ACTION_FUNCTION_PARAMS(AActor, A_CustomMissile)
 				// same adjustment as above (in all 3 directions this time) - for better aiming!
 				self->x += x;
 				self->y += y;
+				self->UpdateBlockNodes();
 				self->z += z;
 				missile = P_SpawnMissileXYZ(self->x, self->y, self->z + 32*FRACUNIT, self, self->target, ti, false);
 				self->x -= x;
 				self->y -= y;
+				self->UpdateBlockNodes();
 				self->z -= z;
 				break;
 
@@ -1207,9 +1209,11 @@ DEFINE_ACTION_FUNCTION_PARAMS(AActor, A_CustomMissile)
 			case 2:
 				self->x += x;
 				self->y += y;
+				self->UpdateBlockNodes();
 				missile = P_SpawnMissileAngleZSpeed(self, self->z + self->GetBobOffset() + SpawnHeight, ti, self->angle, 0, GetDefaultByType(ti)->Speed, self, false);
  				self->x -= x;
 				self->y -= y;
+				self->UpdateBlockNodes();
 
 				flags |= CMF_ABSOLUTEPITCH;
 
@@ -2075,6 +2079,7 @@ DEFINE_ACTION_FUNCTION_PARAMS(AActor, A_CustomRailgun)
 			// but then change the angle again to ensure proper aim.
 			self->x += Spawnofs_XY * finecosine[self->angle];
 			self->y += Spawnofs_XY * finesine[self->angle];
+			self->UpdateBlockNodes();
 			Spawnofs_XY = 0;
 			self->angle = R_PointToAngle2 (self->x, self->y,
 											self->target->x - self->target->velx * 3,
@@ -2109,6 +2114,7 @@ DEFINE_ACTION_FUNCTION_PARAMS(AActor, A_CustomRailgun)
 
 	self->x = saved_x;
 	self->y = saved_y;
+	self->UpdateBlockNodes();
 	self->angle = saved_angle;
 	self->pitch = saved_pitch;
 }

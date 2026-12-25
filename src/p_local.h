@@ -335,6 +335,31 @@ class FBlockThingsIterator
 	int NumFixedHash;
 	TArray<HashEntry> DynHash;
 
+	// For iterators over a box of blocks. An actor in several blocks is returned
+	// for the first of them, which its flags can tell. Only if it was linked while
+	// the iterator was in use, it must be looked up if it was seen before.
+	bool Boxed;
+	unsigned int StartLinkCount;
+	TArray<AActor *> Seen;
+	const FBlockThings *Things;		// of the current block, NULL to follow the list
+	unsigned int Pos;				// the things from here on were looked at
+	unsigned int StartChanges;
+	bool Strayed;					// Seen has all actors that were seen
+
+	static FBlockThingsIterator *InUse;
+	FBlockThingsIterator *PrevInUse;
+
+	void StartBox ();
+	bool WasSeen (AActor *actor) const;
+	void CollectSeen ();
+
+	// If set, only actors whose box touches this actor's box (with its center at NearX, NearY) are returned.
+	const AActor *NearActor;
+	fixed_t NearX, NearY;
+
+	AActor *NextInBox ();
+	void NoteUnlink (AActor *actor);
+
 	HashEntry *GetHashEntry(int i) { return i < (int)countof(FixedHash) ? &FixedHash[i] : &DynHash[i - countof(FixedHash)]; }
 
 	void StartBlock(int x, int y);
@@ -350,7 +375,15 @@ class FBlockThingsIterator
 public:
 	FBlockThingsIterator(int minx, int miny, int maxx, int maxy);
 	FBlockThingsIterator(const FBoundingBox &box);
+	FBlockThingsIterator(const FBoundingBox &box, const AActor *nearactor, fixed_t nearx, fixed_t neary);
+	~FBlockThingsIterator() { if (Boxed) InUse = PrevInUse; }
 	AActor *Next(bool centeronly = false);
+
+	// Must be called before an actor is taken out of its blocks.
+	static void ActorUnlinks (AActor *actor)
+	{
+		for (FBlockThingsIterator *it = InUse; it != NULL; it = it->PrevInUse) it->NoteUnlink (actor);
+	}
 	void Reset() { StartBlock(minx, miny); }
 };
 

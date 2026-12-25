@@ -622,10 +622,20 @@ enum EThingSpecialActivationType
 // [RH] Like msecnode_t, but for the blockmap
 struct FBlockNode
 {
+	enum
+	{
+		NOTLEFT = 1,				// the actor is also in the block to the left
+		NOTBOTTOM = 2,				// the actor is also in the block below
+		SPANS = 4,					// the actor is in more than one block
+	};
+
+	FBlockNode *NextActor;			// next actor in this block
 	AActor *Me;						// actor this node references
+	unsigned int Index;				// place in the block's FBlockThings
+	unsigned int Span;				// flags above
+	unsigned int LinkTime;			// value of LinkCount when the actor was linked
 	int BlockIndex;					// index into blocklinks for the block this node is in
 	FBlockNode **PrevActor;			// previous actor in this block
-	FBlockNode *NextActor;			// next actor in this block
 	FBlockNode **PrevBlock;			// previous block this actor is in
 	FBlockNode *NextBlock;			// next block this actor is in
 
@@ -633,7 +643,33 @@ struct FBlockNode
 	void Release ();
 
 	static FBlockNode *FreeBlocks;
+	static unsigned int LinkCount;	// counts up when an actor is linked
 };
+
+// The actors in a block once more, but only with what's needed to skip the
+// ones that are too far away. The order is that of the list, backwards:
+// new actors are added at the end. Removed ones leave gaps at first.
+struct FBlockThing
+{
+	fixed_t x, y, radius;			// copies of the actor's, see AActor::UpdateBlockNodes
+	unsigned int Span;				// see FBlockNode
+};
+
+struct FBlockThings
+{
+	enum { GAP = -0x40000000 };		// a radius that nothing is near to
+
+	FBlockThing *Things;
+	FBlockNode **Nodes;				// NULL for gaps
+	unsigned int Count, Size, Gaps;
+	unsigned int Changes;			// counts up when something is added or removed
+
+	void Add (FBlockNode *node);
+	void Remove (FBlockNode *node);
+	void CloseGaps ();
+	void Free ();
+};
+extern FBlockThings *blockthings;	// for each block, like blocklinks
 
 class FDecalBase;
 class AInventory;
@@ -1222,6 +1258,20 @@ private:
 public:
 	void LinkToWorld (bool buggy=false);
 	void LinkToWorld (sector_t *sector);
+
+	// Must be called after changing x, y or radius of an actor that's linked
+	// into the world without unlinking and linking it again: collision
+	// checks use the copies in FBlockThings to skip far away actors.
+	void UpdateBlockNodes ()
+	{
+		for (FBlockNode *node = BlockNode; node != NULL; node = node->NextBlock)
+		{
+			FBlockThing &th = blockthings[node->BlockIndex].Things[node->Index];
+			th.x = x;
+			th.y = y;
+			th.radius = radius;
+		}
+	}
 	void UnlinkFromWorld ();
 	void AdjustFloorClip ();
 	void SetOrigin (fixed_t x, fixed_t y, fixed_t z);

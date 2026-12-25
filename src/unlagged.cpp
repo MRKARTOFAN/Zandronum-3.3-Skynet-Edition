@@ -455,6 +455,7 @@ void UNLAGGED_SpawnDebugActors ( )
 
 				pActor->x = players[ulIdx].unlaggedPos[unlaggedIndex][0];
 				pActor->y = players[ulIdx].unlaggedPos[unlaggedIndex][1];
+				pActor->UpdateBlockNodes();
 				pActor->z = players[ulIdx].unlaggedPos[unlaggedIndex][2];
 
 				SERVERCOMMANDS_SpawnThingNoNetID( pActor, ulPlayer, SVCF_ONLYTHISCLIENT );
