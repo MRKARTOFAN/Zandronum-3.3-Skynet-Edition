@@ -31,9 +31,6 @@ CUSTOM_CVAR(Int, gl_vid_multisample, 0, CVAR_ARCHIVE | CVAR_GLOBALCONFIG | CVAR_
 
 CVAR(Bool, gl_debug, false, 0)
 
-// [Karto] Only checked when the program starts
-CVAR(Bool, vid_vulkan, false, CVAR_ARCHIVE | CVAR_GLOBALCONFIG | CVAR_NOINITCALL)
-
 // [BB]
 CVAR(Bool, gl_quadbufferedstereo, false, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 
@@ -910,7 +907,7 @@ Win32GLFrameBuffer::Win32GLFrameBuffer(void *hMonitor, int width, int height, in
 		I_RestoreWindowedPos();
 	}
 
-	static bool usevulkan = vid_vulkan || Args->CheckParm("-vulkan");
+	static bool usevulkan = vid_renderer == 2 || Args->CheckParm("-vulkan");
 	vsyncfunc = NULL;
 	gl.vulkan = usevulkan && FVulkanRenderer::Create(Window, width, GetTrueHeight(), !!Args->CheckParm("-vkdebug"));
 	usevulkan = gl.vulkan;
