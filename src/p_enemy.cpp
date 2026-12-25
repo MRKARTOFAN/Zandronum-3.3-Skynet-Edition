@@ -167,13 +167,13 @@ static void P_RecursiveSound(sector_t *sec, AActor *soundtarget, bool splash, AA
 		}
 
 		// Early out for intra-sector lines
-		if (check->sidedef[0]->sector == check->sidedef[1]->sector) continue;
+		if (check->frontsector == check->backsector) continue;
 
-		sector_t *other;
-		if (check->sidedef[0]->sector == sec)
-			other = check->sidedef[1]->sector;
-		else
-			other = check->sidedef[0]->sector;
+		sector_t *other = check->frontsector == sec ? check->backsector : check->frontsector;
+
+		// Most lines lead back to where the sound came from.
+		if (other->validcount == validcount && other->soundtraversed <= ((check->flags & ML_SOUNDBLOCK) ? 1 : soundblocks) + 1)
+			continue;
 
 		// check for closed door
 		if ((sec->floorplane.ZatPoint (check->v1->x, check->v1->y) >=
