@@ -484,7 +484,9 @@ static	LONG				g_lPacketSequence[PACKET_BUFFER_SIZE];
 static	LONG				g_lPacketSize[PACKET_BUFFER_SIZE];
 
 // This is the index of the incoming packet.
-static	BYTE				g_bPacketNum;
+// Must be able to count to PACKET_BUFFER_SIZE. As a BYTE, only the last 256 packets were
+// kept: losing one packet at a high packet rate could freeze the game for many seconds.
+static	unsigned int		g_bPacketNum;
 
 // This is the current position in the received packet buffer.
 static	LONG				g_lCurrentPosition;
@@ -1449,7 +1451,7 @@ bool CLIENT_ReadPacketHeader( BYTESTREAM_s *pByteStream )
 	if ( lSequence > g_lHighestReceivedSequence )
 		g_lHighestReceivedSequence = lSequence;
 
-	g_bPacketNum++;
+	g_bPacketNum = ( g_bPacketNum + 1 ) % PACKET_BUFFER_SIZE;
 
 	return ( false );
 }

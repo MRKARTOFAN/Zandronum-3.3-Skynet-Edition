@@ -116,6 +116,8 @@ public:
 	};
 
 	DPusher ();
+	~DPusher () { NumPushers--; }
+	static int NumPushers;		// if 0, there's no need to search for any
 	DPusher (EPusher type, line_t *l, int magnitude, int angle, AActor *source, int affectee);
 	void Serialize (FArchive &arc);
 	int CheckForSectorMatch (EPusher type, int tag);
