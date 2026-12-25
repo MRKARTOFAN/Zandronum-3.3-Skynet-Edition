@@ -342,6 +342,7 @@ enum
 };
 
 thread_local bool gl_insetuphelper;	// this thread is a helper thread
+thread_local bool gl_setupretry;
 
 static int WalkCores();
 static int WalkThreadCount();
@@ -734,6 +735,7 @@ class FSetupThread
 	{
 		r.helper = (unsigned short)h->mIndex;
 		r.start = h->mWalls.mCount;
+		gl_setupretry = false;
 		try
 		{
 			sector_t *front = JobFront(job, h->mContext);
@@ -749,8 +751,9 @@ class FSetupThread
 			GLWall wall;
 			wall.sub = job.sub;
 			wall.Process((seg_t *)job.data, front, back);
+			if (gl_setupretry) h->mWalls.mCount = r.start;
 			r.count = h->mWalls.mCount - r.start;
-			r.state.store(RESULT_KEPT, std::memory_order_release);
+			r.state.store(gl_setupretry ? RESULT_RETRY : RESULT_KEPT, std::memory_order_release);
 		}
 		catch (...)
 		{
